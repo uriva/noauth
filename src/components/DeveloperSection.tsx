@@ -205,8 +205,17 @@ const { verified, postQuantum, algorithm, publicKey, unified } = await res.json(
             </span>
           </div>
           <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-            No pricing tiers or credit cards. We only ask for your email so we
-            can message you if API URLs or formats ever change.
+            Open source (
+            <a
+              href="https://github.com/uriva/noauth"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline underline-offset-2 hover:text-black dark:hover:text-white transition-colors"
+            >
+              github.com/uriva/noauth
+            </a>
+            ) with no pricing tiers or credit cards. We only ask for your email
+            so we can message you if API URLs or formats ever change.
           </p>
         </div>
 

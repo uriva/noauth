@@ -3,6 +3,7 @@ import {
   ChevronDown,
   Code2,
   Eye,
+  Github,
   KeyRound,
   Loader2,
   Moon,
@@ -199,6 +200,17 @@ export function App() {
             <Code2 className="w-3.5 h-3.5" />
             <span>API</span>
           </button>
+          <a
+            href="https://github.com/uriva/noauth"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Open source on GitHub"
+            title="Open source on GitHub"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border border-neutral-200 dark:border-neutral-800 hover:border-black dark:hover:border-white text-xs font-medium text-neutral-600 hover:text-black dark:text-neutral-300 dark:hover:text-white transition-colors"
+          >
+            <Github className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">GitHub</span>
+          </a>
           <button
             type="button"
             onClick={toggleTheme}
@@ -219,7 +231,7 @@ export function App() {
         {/* Crisp Hero */}
         <section className="space-y-4">
           <p className="text-xs font-medium uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
-            Post-quantum · Free forever · Zero OAuth
+            Post-quantum · Open source · Free forever
           </p>
           <h1 className="text-4xl sm:text-5xl font-semibold tracking-tight leading-[1.08] text-[#0a0a0a] dark:text-white">
             Put a public key in your bio. Sign in everywhere.
@@ -227,7 +239,16 @@ export function App() {
           <p className="text-base text-neutral-500 dark:text-neutral-400 leading-relaxed max-w-lg">
             Drop one 54-character post-quantum key into your Instagram, X,
             Facebook, or LinkedIn bio, scan the QR with your Authenticator app,
-            and sign in anywhere. Free forever for users and developers.
+            and sign in anywhere.{" "}
+            <a
+              href="https://github.com/uriva/noauth"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-neutral-700 dark:text-neutral-200 underline underline-offset-2 hover:text-black dark:hover:text-white transition-colors"
+            >
+              Open source
+            </a>{" "}
+            and free forever for users and developers.
           </p>
 
           <div>
@@ -384,7 +405,16 @@ export function App() {
 
       <footer className="w-full max-w-xl mx-auto px-6 pb-8 text-xs text-neutral-400 dark:text-neutral-500 flex items-center justify-between gap-4 flex-wrap">
         <span>
-          noauth.uriv.me · Free forever · Built for{" "}
+          noauth.uriv.me · Free forever ·{" "}
+          <a
+            href="https://github.com/uriva/noauth"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="hover:text-neutral-700 dark:hover:text-neutral-200 transition-colors underline underline-offset-2"
+          >
+            Open source (MIT)
+          </a>{" "}
+          · Built for{" "}
           <a
             href="https://crush.uriv.me"
             target="_blank"

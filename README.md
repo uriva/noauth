@@ -1,0 +1,67 @@
+# NoAuth
+
+**Put a post-quantum public key in your bio. Sign in everywhere.**
+
+Live at [https://noauth.uriv.me](https://noauth.uriv.me) — open source (MIT) and free forever for users and developers.
+
+## What it does
+
+NoAuth turns your existing **Instagram, X/Twitter, Facebook, or LinkedIn** bio (or a public post) into a verifiable, post-quantum identity—no OAuth apps, passwords, or vendor lock-in.
+
+- **Post-quantum hybrid cryptography (`ML-DSA-65` + `Ed25519`):** Generates a hybrid NIST FIPS 204 ML-DSA-65 + Ed25519 keypair locally in the browser and binds it via a compact 54-character bio tag (`noauth:pq1:<43-char-sha256>`). Both signatures must verify.
+- **Authenticator app QR pairing (RFC 6238 TOTP):** Scan a standard QR code with Google Authenticator, Apple Passwords, 1Password, Authy, or Bitwarden to unlock your encrypted post-quantum key backup on any phone or browser (`AES-256-GCM` + `HKDF-SHA-256`, replay-protected, 5-attempt lockout).
+- **Drop-in `/auth` sign-in:** Redirect or open a popup to `https://noauth.uriv.me/auth` with a challenge and verify the returned signature + social identity in one API call.
+- **Unified identity graph:** Put the same bio tag across Instagram, X, Facebook, and LinkedIn to link them under one cryptographic identity. Removing the tag revokes it.
+
+## API
+
+Get an instant free API key at [https://noauth.uriv.me/#developers](https://noauth.uriv.me/#developers) or via `POST /api/developers/register` (email only, used for API change notices):
+
+```bash
+# Register for an instant API key
+curl -X POST https://noauth.uriv.me/api/developers/register \
+  -H "Content-Type: application/json" \
+  -d '{"email":"you@yourapp.com","appName":"Your App"}'
+
+# Look up a social handle's public key and linked profiles
+curl https://noauth.uriv.me/api/identity/twitter/uriv \
+  -H "X-API-Key: na_live_YOUR_API_KEY"
+
+# Look up all linked profiles for a public key
+curl https://noauth.uriv.me/api/key/<43-char-publicKey> \
+  -H "X-API-Key: na_live_YOUR_API_KEY"
+
+# Verify a post-quantum signature + social identity ownership
+curl -X POST https://noauth.uriv.me/api/verify \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: na_live_YOUR_API_KEY" \
+  -d '{"platform":"twitter","handle":"uriv","message":"...","signature":"pq1:..."}'
+```
+
+## Self-hosting (Cloudflare Workers + D1)
+
+```bash
+bun install
+bun run typecheck
+bun run test
+```
+
+1. Create a Cloudflare D1 database and update `wrangler.jsonc`.
+2. Apply migrations:
+   ```bash
+   bun run db:migrate:remote
+   ```
+3. Set the required encryption secret for the Authenticator vault (and optionally `SCRAPECREATORS_API_KEY` for higher Instagram/Facebook/LinkedIn scrape reliability):
+   ```bash
+   bunx wrangler secret put VAULT_ENCRYPTION_KEY
+   # Optional:
+   bunx wrangler secret put SCRAPECREATORS_API_KEY
+   ```
+4. Deploy:
+   ```bash
+   bun run deploy
+   ```
+
+## License
+
+[MIT](./LICENSE)
