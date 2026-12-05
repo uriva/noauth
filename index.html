@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem("noauth-theme");
+          var prefersDark =
+            window.matchMedia &&
+            window.matchMedia("(prefers-color-scheme: dark)").matches;
+          var isDark = saved === "dark" || (saved !== "light" && prefersDark);
+          document.documentElement.classList.toggle("dark", isDark);
+          document.documentElement.style.colorScheme = isDark ? "dark" : "light";
+        } catch (e) {}
+      })();
+    </script>
+    <title>NoAuth — Put a public key in your bio, sign in everywhere</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://noauth.uriv.me" />
+    <meta property="og:site_name" content="NoAuth" />
+    <meta
+      property="og:title"
+      content="NoAuth — Put a public key in your bio, prove who you are everywhere"
+    />
+    <meta
+      property="og:description"
+      content="Zero OAuth, zero passwords, zero gatekeepers. Put an Ed25519 public key in your Instagram, X, Facebook, or LinkedIn bio and let any app verify your real identity."
+    />
+    <meta name="twitter:card" content="summary" />
+    <meta
+      name="twitter:title"
+      content="NoAuth — Put a public key in your bio, prove who you are everywhere"
+    />
+    <meta
+      name="twitter:description"
+      content="Zero OAuth, zero passwords, zero gatekeepers. Put an Ed25519 public key in your Instagram, X, Facebook, or LinkedIn bio and let any app verify your real identity."
+    />
+    <meta
+      name="description"
+      content="Zero OAuth, zero passwords, zero gatekeepers. Put an Ed25519 public key in your Instagram, X, Facebook, or LinkedIn bio and let any app verify your real identity."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

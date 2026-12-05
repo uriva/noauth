@@ -1,0 +1,461 @@
+import { Hono, type Context } from "hono";
+import { cors } from "hono/cors";
+import { normalizePublicKeyInput } from "./lib/crypto";
+import {
+  authenticateApiKey,
+  buildUnifiedKeyResponse,
+  getAvatarBytes,
+  loadRowsByPublicKey,
+  registerDeveloperApiKey,
+  resolveIdentity,
+  unlinkSignedIdentity,
+  verifyAndIndexProfile,
+  verifyChallengeSignature,
+} from "./lib/identityService";
+import { parsePlatform } from "./lib/validators";
+import type { Env } from "./types";
+
+const getOrigin = (c: Context<{ Bindings: Env }>): string => {
+  if (c.env.PUBLIC_BASE_URL) {
+    return c.env.PUBLIC_BASE_URL.replace(/\/+$/, "");
+  }
+  const u = new URL(c.req.url);
+  return u.origin;
+};
+
+const extractApiKeyFromRequest = (
+  c: Context<{ Bindings: Env }>,
+): string | null => {
+  const headerKey = c.req.header("x-api-key");
+  if (headerKey) return headerKey.trim();
+  const auth = c.req.header("authorization");
+  if (auth && /^bearer\s+/i.test(auth)) {
+    return auth.replace(/^bearer\s+/i, "").trim();
+  }
+  return null;
+};
+
+const requireDeveloperApiKey = async (
+  c: Context<{ Bindings: Env }>,
+): Promise<Response | null> => {
+  const rawKey = extractApiKeyFromRequest(c);
+  if (!rawKey) {
+    return c.json(
+      {
+        ok: false,
+        error:
+          "API key required. Register your email at https://noauth.uriv.me/#developers (or POST /api/developers/register) to get an instant free API key — we only use your email to notify you if API URLs or formats change.",
+      },
+      401,
+    );
+  }
+  const keyRow = await authenticateApiKey(c.env.DB, rawKey);
+  if (!keyRow) {
+    return c.json(
+      {
+        ok: false,
+        error:
+          "Invalid or revoked API key. Register a fresh key with your email at https://noauth.uriv.me/#developers.",
+      },
+      401,
+    );
+  }
+  return null;
+};
+
+const isSameOriginWebRequest = (c: Context<{ Bindings: Env }>): boolean => {
+  const reqOrigin = new URL(c.req.url).origin;
+  const originHeader = c.req.header("origin");
+  const refererHeader = c.req.header("referer");
+  const secFetchSite = c.req.header("sec-fetch-site");
+
+  if (secFetchSite === "same-origin") return true;
+  if (originHeader && originHeader === reqOrigin) return true;
+  if (refererHeader && refererHeader.startsWith(`${reqOrigin}/`)) return true;
+  // Allow localhost dev Vite proxy
+  if (
+    reqOrigin.startsWith("http://localhost:") ||
+    reqOrigin.startsWith("http://127.0.0.1:")
+  ) {
+    return true;
+  }
+  return false;
+};
+
+export const createApp = (options?: { fetcher?: typeof fetch }) => {
+  const fetcher = options?.fetcher ?? fetch;
+  const app = new Hono<{ Bindings: Env }>();
+
+  app.use("/api/*", cors());
+
+  app.get("/api/health", (c) =>
+    c.json({
+      ok: true,
+      service: "noauth",
+      version: "1.0.0",
+      docs: `${getOrigin(c)}/#developers`,
+    }),
+  );
+
+  // ===========================================================================
+  // Developer API Key Registration (requires email)
+  // ===========================================================================
+
+  app.post("/api/developers/register", async (c) => {
+    const body = await c.req
+      .json<{ email?: string; appName?: string }>()
+      .catch(() => null);
+    if (!body?.email) {
+      return c.json(
+        {
+          ok: false,
+          error:
+            "Please provide your email address so we can notify you if endpoints or formats change.",
+        },
+        400,
+      );
+    }
+
+    const result = await registerDeveloperApiKey(c.env.DB, {
+      email: body.email,
+      appName: body.appName,
+    });
+    if (!result.ok) {
+      return c.json({ ok: false, error: result.error }, 400);
+    }
+
+    return c.json(
+      {
+        ok: true,
+        apiKey: result.apiKey,
+        prefix: result.prefix,
+        email: result.email,
+        appName: result.appName,
+        header: "X-API-Key",
+        message:
+          "Save this API key — we only store your email so we can reach out if we ever change API URLs or formats.",
+      },
+      201,
+    );
+  });
+
+  // ===========================================================================
+  // Public Developer API (API key required)
+  // ===========================================================================
+
+  const handleIdentityLookup = async (c: Context<{ Bindings: Env }>) => {
+    const authErr = await requireDeveloperApiKey(c);
+    if (authErr) return authErr;
+
+    const rawPlatform = c.req.param("platform") ?? c.req.query("platform") ?? "";
+    const rawHandle = c.req.param("handle") ?? c.req.query("handle") ?? "";
+    const platform = parsePlatform(rawPlatform);
+    if (!platform) {
+      return c.json(
+        {
+          ok: false,
+          error:
+            "Unsupported platform. Use instagram, twitter (x), facebook (fb), or linkedin (in).",
+        },
+        400,
+      );
+    }
+    if (!rawHandle.trim()) {
+      return c.json({ ok: false, error: "Handle is required." }, 400);
+    }
+
+    const refreshParam = c.req.query("refresh");
+    const refresh = refreshParam === "1" || refreshParam === "true";
+
+    const result = await resolveIdentity(c.env.DB, {
+      platform,
+      rawHandle,
+      refresh,
+      origin: getOrigin(c),
+      scrapeCreatorsApiKey: c.env.SCRAPECREATORS_API_KEY,
+      fetcher,
+    });
+
+    if (!result.ok) {
+      return c.json(result, 400);
+    }
+    return c.json(result);
+  };
+
+  app.get("/api/identity/:platform/:handle", handleIdentityLookup);
+  app.get("/api/identity", handleIdentityLookup);
+  app.get("/api/v1/identity/:platform/:handle", handleIdentityLookup);
+
+  const handleKeyLookup = async (c: Context<{ Bindings: Env }>) => {
+    const authErr = await requireDeveloperApiKey(c);
+    if (authErr) return authErr;
+
+    const rawKey = c.req.param("publicKey") ?? "";
+    const normalized = normalizePublicKeyInput(rawKey);
+    if (!normalized) {
+      return c.json(
+        {
+          ok: false,
+          error:
+            "Invalid publicKey. Expected a 43-character base64url Ed25519 key.",
+        },
+        400,
+      );
+    }
+
+    const rows = await loadRowsByPublicKey(c.env.DB, normalized);
+    return c.json(buildUnifiedKeyResponse(normalized, rows, getOrigin(c)));
+  };
+
+  app.get("/api/key/:publicKey", handleKeyLookup);
+  app.get("/api/v1/key/:publicKey", handleKeyLookup);
+
+  const handleVerifySignature = async (c: Context<{ Bindings: Env }>) => {
+    const authErr = await requireDeveloperApiKey(c);
+    if (authErr) return authErr;
+
+    const body = await c.req
+      .json<{
+        message?: string;
+        signature?: string;
+        publicKey?: string;
+        platform?: string;
+        handle?: string;
+        refresh?: boolean;
+      }>()
+      .catch(() => null);
+
+    if (!body?.message || !body?.signature) {
+      return c.json(
+        { ok: false, error: "Both message and signature are required." },
+        400,
+      );
+    }
+
+    let platform = undefined;
+    if (body.platform) {
+      const parsed = parsePlatform(body.platform);
+      if (!parsed) {
+        return c.json(
+          {
+            ok: false,
+            error:
+              "Unsupported platform. Use instagram, twitter, facebook, or linkedin.",
+          },
+          400,
+        );
+      }
+      platform = parsed;
+    }
+
+    const result = await verifyChallengeSignature(c.env.DB, {
+      message: body.message,
+      signature: body.signature,
+      publicKey: body.publicKey,
+      platform,
+      handle: body.handle,
+      refresh: Boolean(body.refresh),
+      origin: getOrigin(c),
+      scrapeCreatorsApiKey: c.env.SCRAPECREATORS_API_KEY,
+      fetcher,
+    });
+
+    if (!result.ok) {
+      return c.json(result, 400);
+    }
+    return c.json(result);
+  };
+
+  app.post("/api/verify", handleVerifySignature);
+  app.post("/api/v1/verify", handleVerifySignature);
+
+  // ===========================================================================
+  // First-Party Web UI Endpoints (user setup, /auth, and on-page explorer)
+  // ===========================================================================
+
+  app.post("/api/web/verify-profile", async (c) => {
+    const body = await c.req
+      .json<{
+        platform?: string;
+        publicKey?: string;
+        handle?: string;
+        postUrl?: string;
+      }>()
+      .catch(() => null);
+
+    if (!body?.platform || !body?.publicKey) {
+      return c.json(
+        { ok: false, error: "platform and publicKey are required." },
+        400,
+      );
+    }
+
+    const platform = parsePlatform(body.platform);
+    if (!platform) {
+      return c.json(
+        {
+          ok: false,
+          error:
+            "Unsupported platform. Use instagram, twitter, facebook, or linkedin.",
+        },
+        400,
+      );
+    }
+
+    const result = await verifyAndIndexProfile(c.env.DB, {
+      platform,
+      publicKey: body.publicKey,
+      handle: body.handle,
+      postUrl: body.postUrl,
+      origin: getOrigin(c),
+      scrapeCreatorsApiKey: c.env.SCRAPECREATORS_API_KEY,
+      fetcher,
+    });
+
+    if (!result.ok) {
+      const status =
+        result.reason === "invalid_key" ||
+        result.reason === "invalid_handle" ||
+        result.reason === "invalid_url"
+          ? 400
+          : 422;
+      return c.json(result, status);
+    }
+
+    return c.json(result);
+  });
+
+  app.get("/api/web/key/:publicKey", async (c) => {
+    if (!isSameOriginWebRequest(c)) {
+      return c.json(
+        {
+          ok: false,
+          error:
+            "Use /api/key/:publicKey with your X-API-Key header for programmatic access.",
+        },
+        401,
+      );
+    }
+
+    const normalized = normalizePublicKeyInput(c.req.param("publicKey") ?? "");
+    if (!normalized) {
+      return c.json({ ok: false, error: "Invalid publicKey." }, 400);
+    }
+
+    const rows = await loadRowsByPublicKey(c.env.DB, normalized);
+    return c.json(buildUnifiedKeyResponse(normalized, rows, getOrigin(c)));
+  });
+
+  app.get("/api/web/lookup/:platform/:handle", async (c) => {
+    if (!isSameOriginWebRequest(c)) {
+      return c.json(
+        {
+          ok: false,
+          error:
+            "Use /api/identity/:platform/:handle with your X-API-Key header for programmatic access.",
+        },
+        401,
+      );
+    }
+
+    const platform = parsePlatform(c.req.param("platform") ?? "");
+    const rawHandle = c.req.param("handle") ?? "";
+    if (!platform) {
+      return c.json({ ok: false, error: "Unsupported platform." }, 400);
+    }
+
+    const refreshParam = c.req.query("refresh");
+    const refresh = refreshParam === "1" || refreshParam === "true";
+
+    const result = await resolveIdentity(c.env.DB, {
+      platform,
+      rawHandle,
+      refresh,
+      origin: getOrigin(c),
+      scrapeCreatorsApiKey: c.env.SCRAPECREATORS_API_KEY,
+      fetcher,
+    });
+    if (!result.ok) return c.json(result, 400);
+    return c.json(result);
+  });
+
+  app.delete("/api/web/unlink", async (c) => {
+    const body = await c.req
+      .json<{
+        platform?: string;
+        handle?: string;
+        publicKey?: string;
+        timestamp?: number;
+        signature?: string;
+      }>()
+      .catch(() => null);
+
+    if (
+      !body?.platform ||
+      !body?.handle ||
+      !body?.publicKey ||
+      typeof body?.timestamp !== "number" ||
+      !body?.signature
+    ) {
+      return c.json(
+        {
+          ok: false,
+          error: "platform, handle, publicKey, timestamp, and signature are required.",
+        },
+        400,
+      );
+    }
+
+    const platform = parsePlatform(body.platform);
+    if (!platform) {
+      return c.json({ ok: false, error: "Unsupported platform." }, 400);
+    }
+
+    const result = await unlinkSignedIdentity(c.env.DB, {
+      platform,
+      handle: body.handle,
+      publicKey: body.publicKey,
+      timestamp: body.timestamp,
+      signature: body.signature,
+    });
+    if (!result.ok) return c.json(result, 400);
+    return c.json(result);
+  });
+
+  // Public cached avatar proxy (so <img src="..."> works cleanly in Crush & other apps)
+  app.get("/api/avatar/:platform/:handle", async (c) => {
+    const platform = parsePlatform(c.req.param("platform") ?? "");
+    const rawHandle = c.req.param("handle") ?? "";
+    if (!platform || !rawHandle) {
+      return c.notFound();
+    }
+
+    const avatar = await getAvatarBytes(c.env.DB, platform, rawHandle);
+    if (!avatar) {
+      return c.notFound();
+    }
+
+    return new Response(avatar.bytes, {
+      status: 200,
+      headers: {
+        "Content-Type": avatar.contentType,
+        "Cache-Control": "public, max-age=3600",
+      },
+    });
+  });
+
+  app.all("/api/*", (c) => c.json({ ok: false, error: "Not found" }, 404));
+
+  app.get("*", async (c) => {
+    if (c.env.ASSETS) {
+      return c.env.ASSETS.fetch(c.req.raw);
+    }
+    return c.text("NoAuth worker running", 200);
+  });
+
+  return app;
+};
+
+const app = createApp();
+
+export default app;
