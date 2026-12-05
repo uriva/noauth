@@ -4,11 +4,14 @@ import { normalizePublicKeyInput } from "./lib/crypto";
 import {
   authenticateApiKey,
   buildUnifiedKeyResponse,
+  enrollAuthenticatorVault,
   getAvatarBytes,
   loadRowsByPublicKey,
+  loadVaultByPublicKey,
   registerDeveloperApiKey,
   resolveIdentity,
   unlinkSignedIdentity,
+  unlockWithAuthenticatorVault,
   verifyAndIndexProfile,
   verifyChallengeSignature,
 } from "./lib/identityService";
@@ -22,6 +25,9 @@ const getOrigin = (c: Context<{ Bindings: Env }>): string => {
   const u = new URL(c.req.url);
   return u.origin;
 };
+
+const getVaultEncryptionKey = (c: Context<{ Bindings: Env }>): string | null =>
+  c.env.VAULT_ENCRYPTION_KEY?.trim() || null;
 
 const extractApiKeyFromRequest = (
   c: Context<{ Bindings: Env }>,
@@ -72,7 +78,6 @@ const isSameOriginWebRequest = (c: Context<{ Bindings: Env }>): boolean => {
   if (secFetchSite === "same-origin") return true;
   if (originHeader && originHeader === reqOrigin) return true;
   if (refererHeader && refererHeader.startsWith(`${reqOrigin}/`)) return true;
-  // Allow localhost dev Vite proxy
   if (
     reqOrigin.startsWith("http://localhost:") ||
     reqOrigin.startsWith("http://127.0.0.1:")
@@ -92,7 +97,9 @@ export const createApp = (options?: { fetcher?: typeof fetch }) => {
     c.json({
       ok: true,
       service: "noauth",
-      version: "1.0.0",
+      version: "2.0.0",
+      algorithm: "ml-dsa-65+ed25519",
+      postQuantum: true,
       docs: `${getOrigin(c)}/#developers`,
     }),
   );
@@ -197,14 +204,17 @@ export const createApp = (options?: { fetcher?: typeof fetch }) => {
         {
           ok: false,
           error:
-            "Invalid publicKey. Expected a 43-character base64url Ed25519 key.",
+            "Invalid publicKey. Expected a 43-character base64url NoAuth key identifier.",
         },
         400,
       );
     }
 
-    const rows = await loadRowsByPublicKey(c.env.DB, normalized);
-    return c.json(buildUnifiedKeyResponse(normalized, rows, getOrigin(c)));
+    const [rows, vault] = await Promise.all([
+      loadRowsByPublicKey(c.env.DB, normalized),
+      loadVaultByPublicKey(c.env.DB, normalized),
+    ]);
+    return c.json(buildUnifiedKeyResponse(normalized, rows, getOrigin(c), vault));
   };
 
   app.get("/api/key/:publicKey", handleKeyLookup);
@@ -219,6 +229,7 @@ export const createApp = (options?: { fetcher?: typeof fetch }) => {
         message?: string;
         signature?: string;
         publicKey?: string;
+        fullPublicKey?: string;
         platform?: string;
         handle?: string;
         refresh?: boolean;
@@ -252,6 +263,7 @@ export const createApp = (options?: { fetcher?: typeof fetch }) => {
       message: body.message,
       signature: body.signature,
       publicKey: body.publicKey,
+      fullPublicKey: body.fullPublicKey,
       platform,
       handle: body.handle,
       refresh: Boolean(body.refresh),
@@ -270,7 +282,7 @@ export const createApp = (options?: { fetcher?: typeof fetch }) => {
   app.post("/api/v1/verify", handleVerifySignature);
 
   // ===========================================================================
-  // First-Party Web UI Endpoints (user setup, /auth, and on-page explorer)
+  // First-Party Web UI Endpoints (user setup, /auth, Authenticator app, explorer)
   // ===========================================================================
 
   app.post("/api/web/verify-profile", async (c) => {
@@ -278,6 +290,7 @@ export const createApp = (options?: { fetcher?: typeof fetch }) => {
       .json<{
         platform?: string;
         publicKey?: string;
+        fullPublicKey?: string;
         handle?: string;
         postUrl?: string;
       }>()
@@ -305,6 +318,7 @@ export const createApp = (options?: { fetcher?: typeof fetch }) => {
     const result = await verifyAndIndexProfile(c.env.DB, {
       platform,
       publicKey: body.publicKey,
+      fullPublicKey: body.fullPublicKey,
       handle: body.handle,
       postUrl: body.postUrl,
       origin: getOrigin(c),
@@ -325,6 +339,111 @@ export const createApp = (options?: { fetcher?: typeof fetch }) => {
     return c.json(result);
   });
 
+  app.post("/api/web/totp/enroll", async (c) => {
+    const vaultKey = getVaultEncryptionKey(c);
+    if (!vaultKey) {
+      return c.json(
+        { ok: false, error: "Authenticator vault encryption is not configured." },
+        503,
+      );
+    }
+
+    const body = await c.req
+      .json<{
+        publicKey?: string;
+        fullPublicKey?: string;
+        secretBackup?: string;
+        totpSecretBase32?: string;
+        code?: string;
+        timestamp?: number;
+        signature?: string;
+      }>()
+      .catch(() => null);
+
+    if (
+      !body?.publicKey ||
+      !body?.fullPublicKey ||
+      !body?.secretBackup ||
+      !body?.totpSecretBase32 ||
+      !body?.code ||
+      typeof body?.timestamp !== "number" ||
+      !body?.signature
+    ) {
+      return c.json(
+        {
+          ok: false,
+          error: "Missing required Authenticator enrollment parameters.",
+        },
+        400,
+      );
+    }
+
+    const result = await enrollAuthenticatorVault(c.env.DB, {
+      publicKey: body.publicKey,
+      fullPublicKey: body.fullPublicKey,
+      secretBackup: body.secretBackup,
+      totpSecretBase32: body.totpSecretBase32,
+      code: body.code,
+      timestamp: body.timestamp,
+      signature: body.signature,
+      vaultEncryptionKey: vaultKey,
+    });
+
+    if (!result.ok) {
+      return c.json(result, 400);
+    }
+    return c.json(result);
+  });
+
+  app.post("/api/web/totp/unlock", async (c) => {
+    const vaultKey = getVaultEncryptionKey(c);
+    if (!vaultKey) {
+      return c.json(
+        { ok: false, error: "Authenticator vault encryption is not configured." },
+        503,
+      );
+    }
+
+    const body = await c.req
+      .json<{
+        platform?: string;
+        handle?: string;
+        publicKey?: string;
+        code?: string;
+      }>()
+      .catch(() => null);
+
+    if (!body?.code) {
+      return c.json(
+        { ok: false, error: "Enter the 6-digit code from your Authenticator app." },
+        400,
+      );
+    }
+
+    let platform = undefined;
+    if (body.platform) {
+      const parsed = parsePlatform(body.platform);
+      if (!parsed) {
+        return c.json({ ok: false, error: "Unsupported platform." }, 400);
+      }
+      platform = parsed;
+    }
+
+    const result = await unlockWithAuthenticatorVault(c.env.DB, {
+      platform,
+      handle: body.handle,
+      publicKey: body.publicKey,
+      code: body.code,
+      origin: getOrigin(c),
+      vaultEncryptionKey: vaultKey,
+    });
+
+    if (!result.ok) {
+      return c.json({ ok: false, error: result.error }, result.status);
+    }
+    return c.json(result);
+  });
+
   app.get("/api/web/key/:publicKey", async (c) => {
     if (!isSameOriginWebRequest(c)) {
       return c.json(
@@ -342,8 +461,11 @@ export const createApp = (options?: { fetcher?: typeof fetch }) => {
       return c.json({ ok: false, error: "Invalid publicKey." }, 400);
     }
 
-    const rows = await loadRowsByPublicKey(c.env.DB, normalized);
-    return c.json(buildUnifiedKeyResponse(normalized, rows, getOrigin(c)));
+    const [rows, vault] = await Promise.all([
+      loadRowsByPublicKey(c.env.DB, normalized),
+      loadVaultByPublicKey(c.env.DB, normalized),
+    ]);
+    return c.json(buildUnifiedKeyResponse(normalized, rows, getOrigin(c), vault));
   });
 
   app.get("/api/web/lookup/:platform/:handle", async (c) => {
@@ -385,6 +507,7 @@ export const createApp = (options?: { fetcher?: typeof fetch }) => {
         platform?: string;
         handle?: string;
         publicKey?: string;
+        fullPublicKey?: string;
         timestamp?: number;
         signature?: string;
       }>()
@@ -400,7 +523,8 @@ export const createApp = (options?: { fetcher?: typeof fetch }) => {
       return c.json(
         {
           ok: false,
-          error: "platform, handle, publicKey, timestamp, and signature are required.",
+          error:
+            "platform, handle, publicKey, timestamp, and signature are required.",
         },
         400,
       );
@@ -415,6 +539,7 @@ export const createApp = (options?: { fetcher?: typeof fetch }) => {
       platform,
       handle: body.handle,
       publicKey: body.publicKey,
+      fullPublicKey: body.fullPublicKey,
       timestamp: body.timestamp,
       signature: body.signature,
     });

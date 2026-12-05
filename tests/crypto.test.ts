@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import {
   base64UrlEncode,
+  computeHybridKeyId,
+  extractBioKeysFromText,
   extractPublicKeysFromText,
   formatBioTag,
   isValidEd25519PublicKey,
@@ -8,9 +11,47 @@ import {
   stripNoAuthTagFromBio,
   textContainsPublicKey,
   verifyEd25519Signature,
+  verifyHybridSignature,
 } from "../worker/lib/crypto";
+import {
+  base32Decode,
+  base32Encode,
+  computeTotpForStep,
+  decryptVaultSecret,
+  encryptVaultSecret,
+  verifyTotpCode,
+} from "../worker/lib/totp";
 
-const makeTestKeypair = async () => {
+const makeHybridKeypair = async () => {
+  const edKp = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
+    "sign",
+    "verify",
+  ])) as CryptoKeyPair;
+  const edRawPub = new Uint8Array(
+    await crypto.subtle.exportKey("raw", edKp.publicKey),
+  );
+  const edJwk = await crypto.subtle.exportKey("jwk", edKp.privateKey);
+  const pqSeed = new Uint8Array(32);
+  crypto.getRandomValues(pqSeed);
+  const pqKeys = ml_dsa65.keygen(pqSeed);
+
+  const keyId = await computeHybridKeyId(edRawPub, pqKeys.publicKey);
+  const fullPublicKey = `pq1:${base64UrlEncode(edRawPub)}.${base64UrlEncode(pqKeys.publicKey)}`;
+  const secretBackup = `noauth_pq_sk:${edJwk.d}.${edJwk.x}.${base64UrlEncode(pqSeed)}`;
+
+  const sign = async (message: string) => {
+    const msgBytes = new TextEncoder().encode(message);
+    const edSig = new Uint8Array(
+      await crypto.subtle.sign({ name: "Ed25519" }, edKp.privateKey, msgBytes),
+    );
+    const pqSig = ml_dsa65.sign(msgBytes, pqKeys.secretKey);
+    return `pq1:${base64UrlEncode(edSig)}.${base64UrlEncode(pqSig)}`;
+  };
+
+  return { keyId, fullPublicKey, secretBackup, sign };
+};
+
+const makeLegacyEd25519Keypair = async () => {
   const kp = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
     "sign",
     "verify",
@@ -32,70 +73,120 @@ const makeTestKeypair = async () => {
   return { publicKey, sign };
 };
 
-describe("Ed25519 & bio tag crypto helpers", () => {
-  it("validates generated Ed25519 keys and normalizes prefixed forms", async () => {
-    const { publicKey } = await makeTestKeypair();
-    expect(publicKey).toHaveLength(43);
-    expect(await isValidEd25519PublicKey(publicKey)).toBe(true);
-    expect(normalizePublicKeyInput(`noauth:${publicKey}`)).toBe(publicKey);
-    expect(normalizePublicKeyInput(`noauth:ed25519:${publicKey}`)).toBe(
-      publicKey,
-    );
-    expect(
-      normalizePublicKeyInput(`https://noauth.uriv.me/k/${publicKey}`),
-    ).toBe(publicKey);
-    expect(normalizePublicKeyInput("not-a-valid-key")).toBeNull();
+describe("Post-Quantum Hybrid (ML-DSA-65 + Ed25519) & TOTP crypto", () => {
+  it("extracts pq1 and legacy bio tags and strips them cleanly", async () => {
+    const pq = await makeHybridKeypair();
+    const bioTag = formatBioTag(pq.keyId, "ml-dsa-65+ed25519");
+    expect(bioTag).toBe(`noauth:pq1:${pq.keyId}`);
+    expect(bioTag.length).toBe(54);
+
+    const bio = `Founder in Tel Aviv · ${bioTag}`;
+    expect(extractBioKeysFromText(bio)).toEqual([
+      { publicKey: pq.keyId, algorithm: "ml-dsa-65+ed25519" },
+    ]);
+    expect(extractPublicKeysFromText(bio)).toEqual([pq.keyId]);
+    expect(textContainsPublicKey(bio, pq.keyId)).toBe(true);
+    expect(normalizePublicKeyInput(bioTag)).toBe(pq.keyId);
+    expect(stripNoAuthTagFromBio(bio)).toBe("Founder in Tel Aviv");
   });
 
-  it("extracts public keys from bios in all supported formats", async () => {
-    const { publicKey } = await makeTestKeypair();
-    const bio1 = `Building cool stuff · ${formatBioTag(publicKey)} · Tel Aviv`;
-    expect(extractPublicKeysFromText(bio1)).toEqual([publicKey]);
-    expect(textContainsPublicKey(bio1, publicKey)).toBe(true);
-
-    const bio2 = `Founder\nNOAUTH:ed25519:${publicKey}`;
-    expect(extractPublicKeysFromText(bio2)).toEqual([publicKey]);
-
-    const bio3 = `Verify me: https://noauth.uriv.me#${publicKey}`;
-    expect(extractPublicKeysFromText(bio3)).toEqual([publicKey]);
-  });
-
-  it("strips noauth tags cleanly from display bios", async () => {
-    const { publicKey } = await makeTestKeypair();
-    expect(
-      stripNoAuthTagFromBio(`Builder in TLV · noauth:${publicKey}`),
-    ).toBe("Builder in TLV");
-    expect(stripNoAuthTagFromBio(`noauth:${publicKey}`)).toBeNull();
-  });
-
-  it("verifies valid Ed25519 signatures and rejects tampered messages/keys", async () => {
-    const kp1 = await makeTestKeypair();
-    const kp2 = await makeTestKeypair();
-    const message = "Sign in to crush.uriv.me\nnonce: 123456";
-    const signature = await kp1.sign(message);
+  it("verifies hybrid ML-DSA-65 + Ed25519 signatures and rejects tampering in either component", async () => {
+    const pq1 = await makeHybridKeypair();
+    const pq2 = await makeHybridKeypair();
+    const message = "Sign in to crush.uriv.me\nnonce: quantum-safe-1";
+    const sig = await pq1.sign(message);
 
     expect(
-      await verifyEd25519Signature({
-        publicKey: kp1.publicKey,
+      await verifyHybridSignature({
+        publicKeyId: pq1.keyId,
+        fullPublicKey: pq1.fullPublicKey,
         message,
-        signature,
+        signature: sig,
       }),
     ).toBe(true);
 
+    // Tampered message -> false
     expect(
-      await verifyEd25519Signature({
-        publicKey: kp1.publicKey,
+      await verifyHybridSignature({
+        publicKeyId: pq1.keyId,
+        fullPublicKey: pq1.fullPublicKey,
         message: message + "!",
-        signature,
+        signature: sig,
       }),
     ).toBe(false);
 
+    // Tampered Ed25519 half only (keep valid ML-DSA-65 half) -> false
+    const sig2 = await pq2.sign(message);
+    const [, pq1Half] = sig.slice(4).split(".");
+    const [ed2Half] = sig2.slice(4).split(".");
     expect(
-      await verifyEd25519Signature({
-        publicKey: kp2.publicKey,
+      await verifyHybridSignature({
+        publicKeyId: pq1.keyId,
+        fullPublicKey: pq1.fullPublicKey,
         message,
-        signature,
+        signature: `pq1:${ed2Half}.${pq1Half}`,
       }),
     ).toBe(false);
+
+    // Wrong keyId -> false
+    expect(
+      await verifyHybridSignature({
+        publicKeyId: pq2.keyId,
+        fullPublicKey: pq1.fullPublicKey,
+        message,
+        signature: sig,
+      }),
+    ).toBe(false);
+  });
+
+  it("preserves legacy Ed25519 verification backwards compatibility", async () => {
+    const kp = await makeLegacyEd25519Keypair();
+    expect(await isValidEd25519PublicKey(kp.publicKey)).toBe(true);
+    const sig = await kp.sign("hello");
+    expect(
+      await verifyEd25519Signature({
+        publicKey: kp.publicKey,
+        message: "hello",
+        signature: sig,
+      }),
+    ).toBe(true);
+  });
+
+  it("verifies RFC 6238 TOTP codes with replay protection and AES-256-GCM vault roundtrip", async () => {
+    const rawSecret = new Uint8Array(new ArrayBuffer(20));
+    crypto.getRandomValues(rawSecret);
+    const secretBase32 = base32Encode(rawSecret);
+    expect(base32Decode(secretBase32)?.byteLength).toBe(20);
+
+    const nowMs = 1_765_000_000_000;
+    const step = Math.floor(nowMs / 1000 / 30);
+    const code = await computeTotpForStep(rawSecret, step);
+    expect(code).toMatch(/^\d{6}$/);
+
+    const ok = await verifyTotpCode({ secretBase32, code, nowMs });
+    expect(ok).toEqual({ valid: true, step });
+
+    // Replay of same step is rejected
+    const replay = await verifyTotpCode({
+      secretBase32,
+      code,
+      nowMs,
+      lastUsedStep: step,
+    });
+    expect(replay).toEqual({ valid: false });
+
+    // AES-256-GCM encrypt/decrypt roundtrip
+    const encrypted = await encryptVaultSecret(
+      "noauth_pq_sk:secret",
+      "master-vault-key-256bit",
+      "backup:abc",
+    );
+    expect(encrypted.startsWith("v1:")).toBe(true);
+    expect(
+      await decryptVaultSecret(encrypted, "master-vault-key-256bit", "backup:abc"),
+    ).toBe("noauth_pq_sk:secret");
+    expect(
+      await decryptVaultSecret(encrypted, "wrong-key", "backup:abc"),
+    ).toBeNull();
   });
 });

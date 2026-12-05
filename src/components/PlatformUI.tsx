@@ -48,8 +48,11 @@ export interface UnifiedIdentity {
   ok: true;
   found: boolean;
   publicKey: string;
-  algorithm: "ed25519";
+  fullPublicKey: string | null;
+  algorithm: "ml-dsa-65+ed25519" | "ed25519";
+  postQuantum: boolean;
   bioTag: string;
+  hasAuthenticator: boolean;
   displayName: string | null;
   bio: string | null;
   bios: ProfileBioItem[];
@@ -251,7 +254,9 @@ export function VerifiedIdentityCard({
                 {initialsFromName(displayName)}
               </div>
               <span className="mt-3 text-[11px] font-medium tracking-wide uppercase text-white/55">
-                Ed25519 verified identity
+                {identity.postQuantum
+                  ? "Post-quantum verified identity"
+                  : "Verified identity"}
               </span>
             </>
           )}

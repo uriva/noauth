@@ -7,16 +7,15 @@ import {
   Moon,
   Plus,
   ShieldCheck,
+  Smartphone,
   Sun,
 } from "lucide-react";
 import {
   signMessageWithKeypair,
-  type StoredKeypair,
+  type StoredPQKeypair,
 } from "../lib/clientCrypto";
-import {
-  PlatformIcon,
-  type UnifiedIdentity,
-} from "./PlatformUI";
+import { AuthenticatorUnlockForm } from "./AuthenticatorPanel";
+import { PlatformIcon, type UnifiedIdentity } from "./PlatformUI";
 import { VerifyFlow } from "./VerifyFlow";
 
 type Theme = "light" | "dark";
@@ -45,14 +44,16 @@ export function AuthPage({
   unified,
   onKeypairChange,
   onUnifiedChange,
+  onRefreshUnified,
   onNavigateHome,
 }: {
   theme: Theme;
   onToggleTheme: () => void;
-  keypair: StoredKeypair | null;
+  keypair: StoredPQKeypair | null;
   unified: UnifiedIdentity | null;
-  onKeypairChange: (kp: StoredKeypair) => void;
+  onKeypairChange: (kp: StoredPQKeypair) => void;
   onUnifiedChange: (next: UnifiedIdentity) => void;
+  onRefreshUnified: (publicKey: string) => void;
   onNavigateHome: () => void;
 }) {
   const params =
@@ -71,11 +72,15 @@ export function AuthPage({
   const [signing, setSigning] = useState(false);
   const [signedResult, setSignedResult] = useState<{
     publicKey: string;
+    algorithm: string;
     signature: string;
     challenge: string;
     platform?: string;
     handle?: string;
   } | null>(null);
+  const [setupMode, setSetupMode] = useState<"verify" | "authenticator">(
+    "verify",
+  );
   const [showAddMore, setShowAddMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -93,6 +98,8 @@ export function AuthPage({
         type: "noauth:auth",
         ok: true,
         publicKey: keypair.publicKey,
+        algorithm: keypair.algorithm,
+        postQuantum: true,
         signature,
         challenge,
         platform: primaryProfile?.platform ?? null,
@@ -127,7 +134,8 @@ export function AuthPage({
 
       setSignedResult({
         publicKey: keypair.publicKey,
-        signature,
+        algorithm: keypair.algorithm,
+        signature: `${signature.slice(0, 64)}… (${signature.length} chars)`,
         challenge,
         platform: primaryProfile?.platform,
         handle: primaryProfile?.handle,
@@ -182,17 +190,14 @@ export function AuthPage({
         {!keypair ? (
           <div className="flex flex-col items-center justify-center py-16 gap-3 text-neutral-400">
             <Loader2 className="w-5 h-5 animate-spin" />
-            <span className="text-xs">Loading local Ed25519 key…</span>
+            <span className="text-xs">Loading post-quantum key…</span>
           </div>
         ) : signedResult ? (
           <section className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-5 space-y-4">
             <div className="flex items-center gap-2 text-emerald-600 dark:text-emerald-400 text-sm font-semibold">
               <Check className="w-4 h-4" />
-              <span>Challenge signed</span>
+              <span>Post-quantum challenge signed</span>
             </div>
-            <p className="text-xs text-neutral-500 dark:text-neutral-400">
-              No redirect URL was passed, so here is your signed proof:
-            </p>
             <pre className="rounded-xl bg-neutral-50 dark:bg-[#0b0b0b] border border-neutral-200 dark:border-neutral-800 p-3 font-mono-code text-[11px] overflow-x-auto">
               {JSON.stringify(signedResult, null, 2)}
             </pre>
@@ -209,7 +214,7 @@ export function AuthPage({
           <div className="space-y-5">
             <div className="space-y-1.5">
               <p className="text-xs font-medium uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
-                Cryptographic sign-in
+                Post-quantum sign-in
               </p>
               <h1 className="text-2xl font-semibold tracking-tight text-[#0a0a0a] dark:text-white">
                 {appName} wants to verify your identity
@@ -233,29 +238,26 @@ export function AuthPage({
                         key={`${p.platform}-${p.handle}`}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-neutral-100 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 text-xs font-medium"
                       >
-                        <PlatformIcon platform={p.platform} className="w-3.5 h-3.5" />
+                        <PlatformIcon
+                          platform={p.platform}
+                          className="w-3.5 h-3.5"
+                        />
                         <span>{p.display}</span>
                         <BadgeCheck className="w-3.5 h-3.5 text-sky-500" />
                       </span>
                     ))}
                     <button
                       type="button"
-                      onClick={() => setShowAddMore(true)}
+                      onClick={() => {
+                        setSetupMode("verify");
+                        setShowAddMore(true);
+                      }}
                       className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full border border-dashed border-neutral-300 dark:border-neutral-700 text-xs text-neutral-500 hover:text-black dark:hover:text-white cursor-pointer"
                     >
                       <Plus className="w-3 h-3" />
                       <span>Add profile</span>
                     </button>
                   </div>
-                </div>
-
-                <div className="space-y-1">
-                  <div className="text-[11px] uppercase tracking-wider font-medium text-neutral-400 dark:text-neutral-500">
-                    Challenge to sign
-                  </div>
-                  <pre className="rounded-xl bg-neutral-50 dark:bg-[#0b0b0b] border border-neutral-200 dark:border-neutral-800 p-3 font-mono-code text-[11px] text-neutral-700 dark:text-neutral-300 whitespace-pre-wrap break-all">
-                    {challenge}
-                  </pre>
                 </div>
 
                 {error && (
@@ -281,11 +283,32 @@ export function AuthPage({
             ) : (
               <section className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-5 space-y-4">
                 <div className="flex items-center justify-between gap-2">
-                  <h2 className="text-sm font-semibold text-neutral-900 dark:text-white">
-                    {hasVerifiedProfile
-                      ? "Link another social profile"
-                      : "Verify one social profile first"}
-                  </h2>
+                  <div className="inline-flex p-0.5 rounded-full bg-neutral-100 dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800">
+                    <button
+                      type="button"
+                      onClick={() => setSetupMode("verify")}
+                      className={`px-3 py-1 rounded-full text-xs font-medium transition-all cursor-pointer ${
+                        setupMode === "verify"
+                          ? "bg-white dark:bg-[#1a1a1a] text-black dark:text-white shadow-xs"
+                          : "text-neutral-500 hover:text-black dark:hover:text-white"
+                      }`}
+                    >
+                      New device / bio
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSetupMode("authenticator")}
+                      className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-medium transition-all cursor-pointer ${
+                        setupMode === "authenticator"
+                          ? "bg-white dark:bg-[#1a1a1a] text-black dark:text-white shadow-xs"
+                          : "text-neutral-500 hover:text-black dark:hover:text-white"
+                      }`}
+                    >
+                      <Smartphone className="w-3 h-3" />
+                      <span>Authenticator</span>
+                    </button>
+                  </div>
+
                   {hasVerifiedProfile && (
                     <button
                       type="button"
@@ -297,16 +320,30 @@ export function AuthPage({
                   )}
                 </div>
 
-                <VerifyFlow
-                  keypair={keypair}
-                  unified={unified}
-                  onKeypairChange={onKeypairChange}
-                  onUnifiedChange={(next) => {
-                    onUnifiedChange(next);
-                    if (next.profiles.length > 0) setShowAddMore(false);
-                  }}
-                  compact
-                />
+                {setupMode === "authenticator" ? (
+                  <AuthenticatorUnlockForm
+                    onUnlocked={({
+                      keypair: unlockedKp,
+                      unified: unlockedUnified,
+                    }) => {
+                      onKeypairChange(unlockedKp);
+                      onUnifiedChange(unlockedUnified);
+                      setShowAddMore(false);
+                    }}
+                  />
+                ) : (
+                  <VerifyFlow
+                    keypair={keypair}
+                    unified={unified}
+                    onKeypairChange={onKeypairChange}
+                    onUnifiedChange={(next) => {
+                      onUnifiedChange(next);
+                      if (next.profiles.length > 0) setShowAddMore(false);
+                    }}
+                    onRefreshUnified={onRefreshUnified}
+                    compact
+                  />
+                )}
 
                 {!requireProfile && (
                   <button
@@ -324,7 +361,7 @@ export function AuthPage({
       </main>
 
       <footer className="w-full max-w-md mx-auto px-5 pb-6 text-[11px] text-neutral-400 dark:text-neutral-500 text-center">
-        Signed locally with Ed25519 · Your private key never leaves this browser
+        Post-quantum ML-DSA-65 + Ed25519 · Free forever · Private key stays local
       </footer>
     </div>
   );

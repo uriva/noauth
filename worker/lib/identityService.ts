@@ -1,5 +1,5 @@
 import {
-  extractPublicKeysFromText,
+  extractBioKeysFromText,
   formatBioTag,
   generateApiKey,
   isValidEd25519PublicKey,
@@ -7,13 +7,20 @@ import {
   sha256Hex,
   stripNoAuthTagFromBio,
   textContainsPublicKey,
-  verifyEd25519Signature,
+  verifyFullPublicKeyMatchesKeyId,
+  verifyNoAuthSignature,
 } from "./crypto";
 import {
   downloadProfileAvatarDataUrl,
   fetchPublicProfileMeta,
   fetchSocialPost,
 } from "./socialFetcher";
+import {
+  base32Decode,
+  decryptVaultSecret,
+  encryptVaultSecret,
+  verifyTotpCode,
+} from "./totp";
 import {
   buildProfileUrl,
   formatHandleDisplay,
@@ -22,7 +29,9 @@ import {
 } from "./validators";
 import type {
   ApiKeyRow,
+  AuthenticatorVaultRow,
   IdentityRow,
+  KeyAlgorithm,
   Platform,
   ProfileBioItem,
   ProfileHighlight,
@@ -34,7 +43,9 @@ import type {
 } from "../types";
 
 const BIO_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
-const UNLINK_MAX_SKEW_MS = 5 * 60 * 1000; // 5 minutes
+const SIGNED_ACTION_MAX_SKEW_MS = 5 * 60 * 1000; // 5 minutes
+const TOTP_MAX_FAILED_ATTEMPTS = 5;
+const TOTP_LOCKOUT_MS = 15 * 60 * 1000; // 15 minutes
 
 const NAME_PLATFORM_PRIORITY: Platform[] = [
   "linkedin",
@@ -108,6 +119,9 @@ const buildAvatarProxyUrl = (
 ): string =>
   `${origin}/api/avatar/${encodeURIComponent(platform)}/${encodeURIComponent(handle)}`;
 
+const normalizeAlgorithm = (raw: string | null | undefined): KeyAlgorithm =>
+  raw === "ed25519" ? "ed25519" : "ml-dsa-65+ed25519";
+
 const rowToPublicLinkedProfile = (
   row: IdentityRow,
   origin: string,
@@ -136,7 +150,8 @@ const pickBestDisplayName = (rows: IdentityRow[]): string | null => {
     const candidate = row.display_name?.trim();
     if (!candidate) continue;
     const words = candidate.split(/\s+/).filter(Boolean);
-    let score = words.length >= 2 && words.length <= 4 ? 50 : words.length === 1 ? 20 : 10;
+    let score =
+      words.length >= 2 && words.length <= 4 ? 50 : words.length === 1 ? 20 : 10;
     if (handles.has(candidate.toLowerCase().replace(/^@/, ""))) score -= 25;
     if (candidate.length >= 3 && candidate.length <= 40) score += 10;
     const prioIdx = NAME_PLATFORM_PRIORITY.indexOf(row.platform);
@@ -258,6 +273,8 @@ const upsertIdentityRow = async (
     platform: Platform;
     handle: string;
     publicKey: string;
+    algorithm: KeyAlgorithm;
+    fullPublicKey: string | null;
     source: VerificationSource;
     sourceRef: string | null;
     displayName: string | null;
@@ -277,13 +294,14 @@ const upsertIdentityRow = async (
   await db
     .prepare(
       `INSERT INTO identities (
-         platform, handle, public_key, algorithm, source, source_ref,
+         platform, handle, public_key, algorithm, full_public_key, source, source_ref,
          display_name, bio, avatar_url, avatar_data, highlights_json,
          verified_at, last_checked_at
-       ) VALUES (?, ?, ?, 'ed25519', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(platform, handle) DO UPDATE SET
          public_key = excluded.public_key,
          algorithm = excluded.algorithm,
+         full_public_key = COALESCE(excluded.full_public_key, identities.full_public_key),
          source = excluded.source,
          source_ref = COALESCE(excluded.source_ref, identities.source_ref),
          display_name = COALESCE(excluded.display_name, identities.display_name),
@@ -301,6 +319,8 @@ const upsertIdentityRow = async (
       params.platform,
       params.handle,
       params.publicKey,
+      params.algorithm,
+      params.fullPublicKey,
       params.source,
       params.sourceRef,
       params.displayName,
@@ -323,7 +343,8 @@ const upsertIdentityRow = async (
       platform: params.platform,
       handle: params.handle,
       public_key: params.publicKey,
-      algorithm: "ed25519",
+      algorithm: params.algorithm,
+      full_public_key: params.fullPublicKey,
       source: params.source,
       source_ref: params.sourceRef,
       display_name: params.displayName,
@@ -350,10 +371,20 @@ export const loadRowsByPublicKey = async (
   return res.results ?? [];
 };
 
+export const loadVaultByPublicKey = async (
+  db: D1Database,
+  publicKey: string,
+): Promise<AuthenticatorVaultRow | null> =>
+  db
+    .prepare(`SELECT * FROM authenticator_vaults WHERE public_key = ?`)
+    .bind(publicKey)
+    .first<AuthenticatorVaultRow>();
+
 export const buildUnifiedKeyResponse = (
   publicKey: string,
   rows: IdentityRow[],
   origin: string,
+  vault?: AuthenticatorVaultRow | null,
 ): UnifiedKeyIdentityResponse => {
   const profiles = rows.map((r) => rowToPublicLinkedProfile(r, origin));
   const { bios, joinedBio } = joinPlatformBios(rows);
@@ -361,12 +392,26 @@ export const buildUnifiedKeyResponse = (
   const highlights = joinPlatformHighlights(rows);
   const primaryPlatform = rows[0]?.platform ?? null;
 
+  const fullPublicKey =
+    rows.find((r) => r.full_public_key)?.full_public_key ??
+    vault?.full_public_key ??
+    null;
+  const algorithm: KeyAlgorithm =
+    rows.length > 0
+      ? normalizeAlgorithm(rows[0].algorithm)
+      : vault
+        ? normalizeAlgorithm(vault.algorithm)
+        : "ml-dsa-65+ed25519";
+
   return {
     ok: true,
     found: rows.length > 0,
     publicKey,
-    algorithm: "ed25519",
-    bioTag: formatBioTag(publicKey),
+    fullPublicKey,
+    algorithm,
+    postQuantum: algorithm === "ml-dsa-65+ed25519",
+    bioTag: formatBioTag(publicKey, algorithm),
+    hasAuthenticator: Boolean(vault),
     displayName: pickBestDisplayName(rows),
     bio: joinedBio,
     bios,
@@ -450,7 +495,7 @@ export const authenticateApiKey = async (
 };
 
 // =============================================================================
-// Core Profile Verification (User Setup Flow)
+// Core Profile Verification (User Setup Flow — Post-Quantum Hybrid + Legacy)
 // =============================================================================
 
 export type VerifyProfileResult =
@@ -476,6 +521,7 @@ export const verifyAndIndexProfile = async (
   params: {
     platform: Platform;
     publicKey: string;
+    fullPublicKey?: string | null;
     handle?: string;
     postUrl?: string;
     origin: string;
@@ -485,16 +531,54 @@ export const verifyAndIndexProfile = async (
 ): Promise<VerifyProfileResult> => {
   const fetcher = params.fetcher ?? fetch;
   const normalizedKey = normalizePublicKeyInput(params.publicKey);
-  if (!normalizedKey || !(await isValidEd25519PublicKey(normalizedKey))) {
+  if (!normalizedKey) {
     return {
       ok: false,
       reason: "invalid_key",
       error:
-        "Invalid Ed25519 public key. Expected a 43-character base64url public key (e.g. noauth:...).",
+        "Invalid public key identifier. Expected a 43-character base64url key (e.g. noauth:pq1:...).",
     };
   }
 
-  const bioTag = formatBioTag(normalizedKey);
+  let algorithm: KeyAlgorithm = "ed25519";
+  let validatedFullPublicKey: string | null = null;
+
+  if (params.fullPublicKey && params.fullPublicKey.trim()) {
+    const parsedHybrid = await verifyFullPublicKeyMatchesKeyId(
+      normalizedKey,
+      params.fullPublicKey.trim(),
+    );
+    if (!parsedHybrid) {
+      return {
+        ok: false,
+        reason: "invalid_key",
+        error:
+          "Post-quantum hybrid public key does not match the provided key fingerprint.",
+      };
+    }
+    algorithm = "ml-dsa-65+ed25519";
+    validatedFullPublicKey = parsedHybrid.encoded;
+  } else {
+    // Check if an existing row or vault already holds the PQ hybrid public key
+    const existingRows = await loadRowsByPublicKey(db, normalizedKey);
+    const existingFull =
+      existingRows.find((r) => r.full_public_key)?.full_public_key ??
+      (await loadVaultByPublicKey(db, normalizedKey))?.full_public_key ??
+      null;
+    if (existingFull) {
+      algorithm = "ml-dsa-65+ed25519";
+      validatedFullPublicKey = existingFull;
+    } else if (!(await isValidEd25519PublicKey(normalizedKey))) {
+      return {
+        ok: false,
+        reason: "invalid_key",
+        error:
+          "For post-quantum keys (noauth:pq1:...), include fullPublicKey when verifying.",
+      };
+    }
+  }
+
+  const bioTag = formatBioTag(normalizedKey, algorithm);
   const now = Date.now();
 
   // Mode A: Public post or comment verification (recommended for FB & LinkedIn, optional for IG & X)
@@ -524,7 +608,6 @@ export const verifyAndIndexProfile = async (
       };
     }
 
-    // Best-effort profile enrichment so the unified card gets avatar, bio, and highlights
     const meta = await fetchPublicProfileMeta(
       params.platform,
       post.authorHandle,
@@ -553,6 +636,8 @@ export const verifyAndIndexProfile = async (
       platform: params.platform,
       handle: post.authorHandle,
       publicKey: normalizedKey,
+      algorithm,
+      fullPublicKey: validatedFullPublicKey,
       source: "post",
       sourceRef: post.postRef,
       displayName: meta.displayName ?? post.authorName,
@@ -564,6 +649,7 @@ export const verifyAndIndexProfile = async (
     });
 
     const allRows = await loadRowsByPublicKey(db, normalizedKey);
+    const vault = await loadVaultByPublicKey(db, normalizedKey);
     const linkedProfiles = allRows.map((r) =>
       rowToPublicLinkedProfile(r, params.origin),
     );
@@ -571,6 +657,7 @@ export const verifyAndIndexProfile = async (
       normalizedKey,
       allRows,
       params.origin,
+      vault,
     );
 
     return {
@@ -583,7 +670,9 @@ export const verifyAndIndexProfile = async (
         display: formatHandleDisplay(row.platform, row.handle),
         url: buildProfileUrl(row.platform, row.handle),
         publicKey: normalizedKey,
-        algorithm: "ed25519",
+        fullPublicKey: row.full_public_key,
+        algorithm,
+        postQuantum: algorithm === "ml-dsa-65+ed25519",
         bioTag,
         source: row.source,
         verifiedAt: row.verified_at,
@@ -655,6 +744,8 @@ export const verifyAndIndexProfile = async (
     platform: params.platform,
     handle: handleCheck.value,
     publicKey: normalizedKey,
+    algorithm,
+    fullPublicKey: validatedFullPublicKey,
     source: "bio",
     sourceRef: handleCheck.url,
     displayName: meta.displayName,
@@ -666,6 +757,7 @@ export const verifyAndIndexProfile = async (
   });
 
   const allRows = await loadRowsByPublicKey(db, normalizedKey);
+  const vault = await loadVaultByPublicKey(db, normalizedKey);
   const linkedProfiles = allRows.map((r) =>
     rowToPublicLinkedProfile(r, params.origin),
   );
@@ -673,6 +765,7 @@ export const verifyAndIndexProfile = async (
     normalizedKey,
     allRows,
     params.origin,
+    vault,
   );
 
   return {
@@ -685,7 +778,9 @@ export const verifyAndIndexProfile = async (
       display: formatHandleDisplay(row.platform, row.handle),
       url: buildProfileUrl(row.platform, row.handle),
       publicKey: normalizedKey,
-      algorithm: "ed25519",
+      fullPublicKey: row.full_public_key,
+      algorithm,
+      postQuantum: algorithm === "ml-dsa-65+ed25519",
       bioTag,
       source: row.source,
       verifiedAt: row.verified_at,
@@ -726,6 +821,46 @@ export type ResolveIdentityResult =
       error: string;
     };
 
+const identityRowToResponse = (
+  row: IdentityRow,
+  allRows: IdentityRow[],
+  origin: string,
+  cached: boolean,
+): PublicIdentityResponse => {
+  const algorithm = normalizeAlgorithm(row.algorithm);
+  const fullPublicKey =
+    row.full_public_key ??
+    allRows.find((r) => r.full_public_key)?.full_public_key ??
+    null;
+
+  return {
+    ok: true,
+    found: true,
+    platform: row.platform,
+    handle: row.handle,
+    display: formatHandleDisplay(row.platform, row.handle),
+    url: buildProfileUrl(row.platform, row.handle),
+    publicKey: row.public_key,
+    fullPublicKey,
+    algorithm,
+    postQuantum: algorithm === "ml-dsa-65+ed25519",
+    bioTag: formatBioTag(row.public_key, algorithm),
+    source: row.source,
+    verifiedAt: row.verified_at,
+    checkedAt: row.last_checked_at,
+    cached,
+    profile: {
+      displayName: row.display_name,
+      bio: row.bio,
+      avatarUrl: row.avatar_data
+        ? buildAvatarProxyUrl(origin, row.platform, row.handle)
+        : row.avatar_url,
+      highlights: parseHighlightsJson(row.highlights_json),
+    },
+    linkedProfiles: allRows.map((r) => rowToPublicLinkedProfile(r, origin)),
+  };
+};
+
 export const resolveIdentity = async (
   db: D1Database,
   params: {
@@ -751,39 +886,14 @@ export const resolveIdentity = async (
   const isFreshCache =
     existing &&
     !params.refresh &&
-    (existing.source === "post" || now - existing.last_checked_at < BIO_CACHE_TTL_MS);
+    (existing.source === "post" ||
+      now - existing.last_checked_at < BIO_CACHE_TTL_MS);
 
   if (isFreshCache && existing) {
     const allRows = await loadRowsByPublicKey(db, existing.public_key);
-    return {
-      ok: true,
-      found: true,
-      platform: existing.platform,
-      handle: existing.handle,
-      display: formatHandleDisplay(existing.platform, existing.handle),
-      url: buildProfileUrl(existing.platform, existing.handle),
-      publicKey: existing.public_key,
-      algorithm: "ed25519",
-      bioTag: formatBioTag(existing.public_key),
-      source: existing.source,
-      verifiedAt: existing.verified_at,
-      checkedAt: existing.last_checked_at,
-      cached: true,
-      profile: {
-        displayName: existing.display_name,
-        bio: existing.bio,
-        avatarUrl: existing.avatar_data
-          ? buildAvatarProxyUrl(params.origin, existing.platform, existing.handle)
-          : existing.avatar_url,
-        highlights: parseHighlightsJson(existing.highlights_json),
-      },
-      linkedProfiles: allRows.map((r) =>
-        rowToPublicLinkedProfile(r, params.origin),
-      ),
-    };
+    return identityRowToResponse(existing, allRows, params.origin, true);
   }
 
-  // Live check the public profile bio!
   const fetcher = params.fetcher ?? fetch;
   const meta = await fetchPublicProfileMeta(
     params.platform,
@@ -793,23 +903,36 @@ export const resolveIdentity = async (
   );
 
   const candidates = [
-    ...extractPublicKeysFromText(meta.bio),
-    ...extractPublicKeysFromText(meta.rawProfileText),
+    ...extractBioKeysFromText(meta.bio),
+    ...extractBioKeysFromText(meta.rawProfileText),
   ];
 
-  let liveKey: string | null = null;
-  for (const candidate of candidates) {
-    if (await isValidEd25519PublicKey(candidate)) {
-      liveKey = candidate;
+  let liveMatch: { publicKey: string; algorithm: KeyAlgorithm } | null = null;
+  for (const cand of candidates) {
+    if (cand.algorithm === "ml-dsa-65+ed25519") {
+      liveMatch = cand;
+      break;
+    }
+    if (await isValidEd25519PublicKey(cand.publicKey)) {
+      liveMatch = cand;
       break;
     }
   }
 
-  if (liveKey) {
+  if (liveMatch) {
+    // Preserve full_public_key if already indexed for this keyId
+    const priorRows = await loadRowsByPublicKey(db, liveMatch.publicKey);
+    const knownFullKey =
+      priorRows.find((r) => r.full_public_key)?.full_public_key ??
+      (await loadVaultByPublicKey(db, liveMatch.publicKey))?.full_public_key ??
+      null;
+
     const saved = await upsertIdentityRow(db, {
       platform: params.platform,
       handle: handleCheck.value,
-      publicKey: liveKey,
+      publicKey: liveMatch.publicKey,
+      algorithm: liveMatch.algorithm,
+      fullPublicKey: knownFullKey,
       source: "bio",
       sourceRef: handleCheck.url,
       displayName: meta.displayName,
@@ -820,69 +943,17 @@ export const resolveIdentity = async (
       now,
     });
     const allRows = await loadRowsByPublicKey(db, saved.public_key);
-    return {
-      ok: true,
-      found: true,
-      platform: saved.platform,
-      handle: saved.handle,
-      display: formatHandleDisplay(saved.platform, saved.handle),
-      url: buildProfileUrl(saved.platform, saved.handle),
-      publicKey: saved.public_key,
-      algorithm: "ed25519",
-      bioTag: formatBioTag(saved.public_key),
-      source: saved.source,
-      verifiedAt: saved.verified_at,
-      checkedAt: saved.last_checked_at,
-      cached: false,
-      profile: {
-        displayName: saved.display_name,
-        bio: saved.bio,
-        avatarUrl: saved.avatar_data
-          ? buildAvatarProxyUrl(params.origin, saved.platform, saved.handle)
-          : saved.avatar_url,
-        highlights: parseHighlightsJson(saved.highlights_json),
-      },
-      linkedProfiles: allRows.map((r) =>
-        rowToPublicLinkedProfile(r, params.origin),
-      ),
-    };
+    return identityRowToResponse(saved, allRows, params.origin, false);
   }
 
-  // If the user previously verified via bio and removed the tag from a reachable profile, revoke cached bio binding!
   if (existing && existing.source === "bio" && meta.reachedProfile) {
     await db
       .prepare(`DELETE FROM identities WHERE platform = ? AND handle = ?`)
       .bind(params.platform, handleCheck.value)
       .run();
   } else if (existing && existing.source === "post") {
-    // Preserve post-attested bindings (e.g. Facebook/LinkedIn private bios)
     const allRows = await loadRowsByPublicKey(db, existing.public_key);
-    return {
-      ok: true,
-      found: true,
-      platform: existing.platform,
-      handle: existing.handle,
-      display: formatHandleDisplay(existing.platform, existing.handle),
-      url: buildProfileUrl(existing.platform, existing.handle),
-      publicKey: existing.public_key,
-      algorithm: "ed25519",
-      bioTag: formatBioTag(existing.public_key),
-      source: existing.source,
-      verifiedAt: existing.verified_at,
-      checkedAt: existing.last_checked_at,
-      cached: true,
-      profile: {
-        displayName: existing.display_name,
-        bio: existing.bio,
-        avatarUrl: existing.avatar_data
-          ? buildAvatarProxyUrl(params.origin, existing.platform, existing.handle)
-          : existing.avatar_url,
-        highlights: parseHighlightsJson(existing.highlights_json),
-      },
-      linkedProfiles: allRows.map((r) =>
-        rowToPublicLinkedProfile(r, params.origin),
-      ),
-    };
+    return identityRowToResponse(existing, allRows, params.origin, true);
   }
 
   return {
@@ -900,7 +971,7 @@ export const resolveIdentity = async (
 };
 
 // =============================================================================
-// Cryptographic Challenge Verification API
+// Cryptographic Challenge Verification API (Post-Quantum Hybrid + Legacy)
 // =============================================================================
 
 export const verifyChallengeSignature = async (
@@ -909,6 +980,7 @@ export const verifyChallengeSignature = async (
     message: string;
     signature: string;
     publicKey?: string;
+    fullPublicKey?: string;
     platform?: Platform;
     handle?: string;
     refresh?: boolean;
@@ -921,6 +993,8 @@ export const verifyChallengeSignature = async (
       ok: true;
       verified: true;
       publicKey: string;
+      algorithm: KeyAlgorithm;
+      postQuantum: boolean;
       bioTag: string;
       identity: PublicIdentityResponse | null;
       unified: UnifiedKeyIdentityResponse;
@@ -977,8 +1051,26 @@ export const verifyChallengeSignature = async (
     };
   }
 
-  const validSig = await verifyEd25519Signature({
+  const rows = await loadRowsByPublicKey(db, targetKey);
+  const vault = await loadVaultByPublicKey(db, targetKey);
+  const storedFullKey =
+    resolvedIdentity?.fullPublicKey ??
+    rows.find((r) => r.full_public_key)?.full_public_key ??
+    vault?.full_public_key ??
+    null;
+
+  const isHybridSig = params.signature.trim().startsWith("pq1:");
+  const algorithm: KeyAlgorithm =
+    resolvedIdentity?.algorithm ??
+    (rows[0] ? normalizeAlgorithm(rows[0].algorithm) : undefined) ??
+    (isHybridSig || params.fullPublicKey ? "ml-dsa-65+ed25519" : "ed25519");
+
+  const effectiveFullKey = params.fullPublicKey?.trim() || storedFullKey;
+
+  const validSig = await verifyNoAuthSignature({
     publicKey: targetKey,
+    algorithm,
+    fullPublicKey: effectiveFullKey,
     message: params.message,
     signature: params.signature,
   });
@@ -987,18 +1079,289 @@ export const verifyChallengeSignature = async (
     return { ok: true, verified: false, reason: "invalid_signature" };
   }
 
-  const rows = await loadRowsByPublicKey(db, targetKey);
-  const unified = buildUnifiedKeyResponse(targetKey, rows, params.origin);
+  const unified = buildUnifiedKeyResponse(targetKey, rows, params.origin, vault);
 
   return {
     ok: true,
     verified: true,
     publicKey: targetKey,
-    bioTag: formatBioTag(targetKey),
+    algorithm,
+    postQuantum: algorithm === "ml-dsa-65+ed25519",
+    bioTag: formatBioTag(targetKey, algorithm),
     identity: resolvedIdentity,
     unified,
   };
 };
+
+// =============================================================================
+// Authenticator App (TOTP QR) Enrollment & Cross-Device PQ Key Unlock
+// =============================================================================
+
+export const enrollAuthenticatorVault = async (
+  db: D1Database,
+  params: {
+    publicKey: string;
+    fullPublicKey: string;
+    secretBackup: string;
+    totpSecretBase32: string;
+    code: string;
+    timestamp: number;
+    signature: string;
+    vaultEncryptionKey: string;
+  },
+): Promise<{ ok: true; paired: true } | { ok: false; error: string }> => {
+  const normalizedKey = normalizePublicKeyInput(params.publicKey);
+  if (!normalizedKey) {
+    return { ok: false, error: "Invalid public key." };
+  }
+
+  const parsedHybrid = await verifyFullPublicKeyMatchesKeyId(
+    normalizedKey,
+    params.fullPublicKey,
+  );
+  if (!parsedHybrid) {
+    return {
+      ok: false,
+      error: "Full post-quantum public key does not match key fingerprint.",
+    };
+  }
+
+  const now = Date.now();
+  if (
+    !Number.isFinite(params.timestamp) ||
+    Math.abs(now - params.timestamp) > SIGNED_ACTION_MAX_SKEW_MS
+  ) {
+    return { ok: false, error: "Enrollment timestamp expired." };
+  }
+
+  const message = `noauth:totp:enroll:${normalizedKey}:${params.timestamp}`;
+  const sigOk = await verifyNoAuthSignature({
+    publicKey: normalizedKey,
+    algorithm: "ml-dsa-65+ed25519",
+    fullPublicKey: parsedHybrid.encoded,
+    message,
+    signature: params.signature,
+  });
+  if (!sigOk) {
+    return {
+      ok: false,
+      error: "Invalid post-quantum signature for Authenticator pairing.",
+    };
+  }
+
+  if (!base32Decode(params.totpSecretBase32)) {
+    return { ok: false, error: "Invalid Authenticator Base32 secret." };
+  }
+
+  const totpCheck = await verifyTotpCode({
+    secretBase32: params.totpSecretBase32,
+    code: params.code,
+    nowMs: now,
+  });
+  if (!totpCheck.valid) {
+    return {
+      ok: false,
+      error:
+        "That 6-digit code didn't match. Make sure you scanned the QR code above and enter the current 6 digits.",
+    };
+  }
+
+  if (
+    !params.secretBackup.trim().startsWith("noauth_pq_sk:") ||
+    params.secretBackup.length > 512
+  ) {
+    return { ok: false, error: "Invalid post-quantum secret backup payload." };
+  }
+
+  const totpSecretEnc = await encryptVaultSecret(
+    params.totpSecretBase32.trim().toUpperCase(),
+    params.vaultEncryptionKey,
+    `totp:${normalizedKey}`,
+  );
+  const secretBackupEnc = await encryptVaultSecret(
+    params.secretBackup.trim(),
+    params.vaultEncryptionKey,
+    `backup:${normalizedKey}`,
+  );
+
+  await db
+    .prepare(
+      `INSERT INTO authenticator_vaults (
+         public_key, algorithm, full_public_key, totp_secret_enc, secret_backup_enc,
+         last_used_step, failed_attempts, locked_until, created_at, updated_at
+       ) VALUES (?, 'ml-dsa-65+ed25519', ?, ?, ?, ?, 0, NULL, ?, ?)
+       ON CONFLICT(public_key) DO UPDATE SET
+         algorithm = 'ml-dsa-65+ed25519',
+         full_public_key = excluded.full_public_key,
+         totp_secret_enc = excluded.totp_secret_enc,
+         secret_backup_enc = excluded.secret_backup_enc,
+         last_used_step = excluded.last_used_step,
+         failed_attempts = 0,
+         locked_until = NULL,
+         updated_at = excluded.updated_at`,
+    )
+    .bind(
+      normalizedKey,
+      parsedHybrid.encoded,
+      totpSecretEnc,
+      secretBackupEnc,
+      totpCheck.step,
+      now,
+      now,
+    )
+    .run();
+
+  return { ok: true, paired: true };
+};
+
+export const unlockWithAuthenticatorVault = async (
+  db: D1Database,
+  params: {
+    platform?: Platform;
+    handle?: string;
+    publicKey?: string;
+    code: string;
+    origin: string;
+    vaultEncryptionKey: string;
+  },
+): Promise<
+  | {
+      ok: true;
+      publicKey: string;
+      secretBackup: string;
+      unified: UnifiedKeyIdentityResponse;
+    }
+  | { ok: false; error: string; status: 400 | 401 | 404 | 429 }
+> => {
+  let targetKey = params.publicKey
+    ? normalizePublicKeyInput(params.publicKey)
+    : null;
+
+  if (!targetKey && params.platform && params.handle) {
+    const handleCheck = validateHandle(params.platform, params.handle);
+    if (!handleCheck.valid) {
+      return { ok: false, error: handleCheck.error, status: 400 };
+    }
+    const row = await db
+      .prepare(`SELECT public_key FROM identities WHERE platform = ? AND handle = ?`)
+      .bind(params.platform, handleCheck.value)
+      .first<{ public_key: string }>();
+    if (!row) {
+      return {
+        ok: false,
+        error: `No verified NoAuth identity found for ${handleCheck.display}.`,
+        status: 404,
+      };
+    }
+    targetKey = row.public_key;
+  }
+
+  if (!targetKey) {
+    return {
+      ok: false,
+      error: "Provide your social platform + handle (or your NoAuth key ID).",
+      status: 400,
+    };
+  }
+
+  const vault = await loadVaultByPublicKey(db, targetKey);
+  if (!vault) {
+    return {
+      ok: false,
+      error:
+        "No Authenticator app is paired with this NoAuth identity yet. Pair one from your original device first.",
+      status: 404,
+    };
+  }
+
+  const now = Date.now();
+  if (vault.locked_until && now < vault.locked_until) {
+    const minsLeft = Math.max(1, Math.ceil((vault.locked_until - now) / 60000));
+    return {
+      ok: false,
+      error: `Too many failed Authenticator attempts. Try again in ${minsLeft} minute${minsLeft === 1 ? "" : "s"}.`,
+      status: 429,
+    };
+  }
+
+  const totpSecret = await decryptVaultSecret(
+    vault.totp_secret_enc,
+    params.vaultEncryptionKey,
+    `totp:${targetKey}`,
+  );
+  if (!totpSecret) {
+    return {
+      ok: false,
+      error: "Could not decrypt Authenticator vault.",
+      status: 401,
+    };
+  }
+
+  const totpCheck = await verifyTotpCode({
+    secretBase32: totpSecret,
+    code: params.code,
+    nowMs: now,
+    lastUsedStep: vault.last_used_step,
+  });
+
+  if (!totpCheck.valid) {
+    const nextFailed = vault.failed_attempts + 1;
+    const lockedUntil =
+      nextFailed >= TOTP_MAX_FAILED_ATTEMPTS ? now + TOTP_LOCKOUT_MS : null;
+    await db
+      .prepare(
+        `UPDATE authenticator_vaults
+         SET failed_attempts = ?, locked_until = ?, updated_at = ?
+         WHERE public_key = ?`,
+      )
+      .bind(nextFailed, lockedUntil, now, targetKey)
+      .run();
+
+    return {
+      ok: false,
+      error: lockedUntil
+        ? "Too many invalid codes — Authenticator unlock is paused for 15 minutes."
+        : "Invalid or already-used 6-digit Authenticator code. Wait for the next code and try again.",
+      status: lockedUntil ? 429 : 401,
+    };
+  }
+
+  const secretBackup = await decryptVaultSecret(
+    vault.secret_backup_enc,
+    params.vaultEncryptionKey,
+    `backup:${targetKey}`,
+  );
+  if (!secretBackup) {
+    return {
+      ok: false,
+      error: "Could not unlock post-quantum key backup.",
+      status: 401,
+    };
+  }
+
+  await db
+    .prepare(
+      `UPDATE authenticator_vaults
+       SET last_used_step = ?, failed_attempts = 0, locked_until = NULL, updated_at = ?
+       WHERE public_key = ?`,
+    )
+    .bind(totpCheck.step, now, targetKey)
+    .run();
+
+  const rows = await loadRowsByPublicKey(db, targetKey);
+  const unified = buildUnifiedKeyResponse(targetKey, rows, params.origin, vault);
+
+  return {
+    ok: true,
+    publicKey: targetKey,
+    secretBackup,
+    unified,
+  };
+};
+
+// =============================================================================
+// Signed Unlink & Avatar Retrieval
+// =============================================================================
 
 export const unlinkSignedIdentity = async (
   db: D1Database,
@@ -1006,6 +1369,7 @@ export const unlinkSignedIdentity = async (
     platform: Platform;
     handle: string;
     publicKey: string;
+    fullPublicKey?: string;
     timestamp: number;
     signature: string;
   },
@@ -1019,14 +1383,25 @@ export const unlinkSignedIdentity = async (
   const now = Date.now();
   if (
     !Number.isFinite(params.timestamp) ||
-    Math.abs(now - params.timestamp) > UNLINK_MAX_SKEW_MS
+    Math.abs(now - params.timestamp) > SIGNED_ACTION_MAX_SKEW_MS
   ) {
     return { ok: false, error: "Unlink request timestamp expired." };
   }
 
+  const existing = await db
+    .prepare(`SELECT * FROM identities WHERE platform = ? AND handle = ?`)
+    .bind(params.platform, handleCheck.value)
+    .first<IdentityRow>();
+  if (!existing || existing.public_key !== normalizedKey) {
+    return { ok: true, removed: false };
+  }
+
+  const algorithm = normalizeAlgorithm(existing.algorithm);
   const message = `noauth:unlink:${params.platform}:${handleCheck.value}:${params.timestamp}`;
-  const valid = await verifyEd25519Signature({
+  const valid = await verifyNoAuthSignature({
     publicKey: normalizedKey,
+    algorithm,
+    fullPublicKey: params.fullPublicKey ?? existing.full_public_key,
     message,
     signature: params.signature,
   });

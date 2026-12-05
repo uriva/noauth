@@ -2,23 +2,30 @@ import { useState } from "react";
 import {
   ArrowUpRight,
   Check,
+  ChevronDown,
   Copy,
   KeyRound,
   Loader2,
+  QrCode,
   RefreshCw,
   ShieldCheck,
+  Smartphone,
   Trash2,
   Upload,
 } from "lucide-react";
 import {
   formatBioTag,
   formatSecretBackup,
-  generateEd25519Keypair,
+  generatePQKeypair,
   importSecretBackup,
   saveStoredKeypair,
   signMessageWithKeypair,
-  type StoredKeypair,
+  type StoredPQKeypair,
 } from "../lib/clientCrypto";
+import {
+  AuthenticatorPairPanel,
+  AuthenticatorUnlockForm,
+} from "./AuthenticatorPanel";
 import {
   ALL_PLATFORMS,
   isPostFirstPlatform,
@@ -33,12 +40,14 @@ export function VerifyFlow({
   unified,
   onKeypairChange,
   onUnifiedChange,
+  onRefreshUnified,
   compact = false,
 }: {
-  keypair: StoredKeypair;
+  keypair: StoredPQKeypair;
   unified: UnifiedIdentity | null;
-  onKeypairChange: (kp: StoredKeypair) => void;
+  onKeypairChange: (kp: StoredPQKeypair) => void;
   onUnifiedChange: (next: UnifiedIdentity) => void;
+  onRefreshUnified?: (publicKey: string) => void;
   compact?: boolean;
 }) {
   const [platform, setPlatform] = useState<Platform>("twitter");
@@ -50,8 +59,10 @@ export function VerifyFlow({
   const [notice, setNotice] = useState<string | null>(null);
   const [copiedTag, setCopiedTag] = useState(false);
 
-  // Key backup / import controls
-  const [showKeyTools, setShowKeyTools] = useState(false);
+  // Progressive disclosure drawers
+  const [drawer, setDrawer] = useState<"none" | "pair" | "unlock" | "backup">(
+    "none",
+  );
   const [copiedSecret, setCopiedSecret] = useState(false);
   const [importInput, setImportInput] = useState("");
   const [keyError, setKeyError] = useState<string | null>(null);
@@ -61,6 +72,11 @@ export function VerifyFlow({
   const meta = PLATFORM_META[platform];
   const linkedProfiles = unified?.profiles ?? [];
   const connectedPlatforms = new Set(linkedProfiles.map((p) => p.platform));
+
+  const toggleDrawer = (next: "pair" | "unlock" | "backup") => {
+    setDrawer((cur) => (cur === next ? "none" : next));
+    setKeyError(null);
+  };
 
   const handleSelectPlatform = (next: Platform) => {
     if (next === platform) return;
@@ -95,10 +111,11 @@ export function VerifyFlow({
   const handleRotateKey = async () => {
     setKeyError(null);
     try {
-      const fresh = await generateEd25519Keypair();
+      const fresh = await generatePQKeypair();
       saveStoredKeypair(fresh);
       onKeypairChange(fresh);
-      setNotice("Generated a fresh Ed25519 keypair locally in this browser.");
+      setDrawer("none");
+      setNotice("Generated a fresh post-quantum keypair locally.");
     } catch (err) {
       setKeyError(
         err instanceof Error ? err.message : "Could not generate keypair.",
@@ -113,8 +130,8 @@ export function VerifyFlow({
       const imported = await importSecretBackup(importInput);
       onKeypairChange(imported);
       setImportInput("");
-      setShowKeyTools(false);
-      setNotice("Imported your Ed25519 identity keypair.");
+      setDrawer("none");
+      setNotice("Imported your post-quantum identity keypair.");
     } catch (err) {
       setKeyError(
         err instanceof Error ? err.message : "Could not import secret key.",
@@ -132,11 +149,13 @@ export function VerifyFlow({
         ? {
             platform,
             publicKey: keypair.publicKey,
+            fullPublicKey: keypair.fullPublicKey,
             postUrl: postUrl.trim(),
           }
         : {
             platform,
             publicKey: keypair.publicKey,
+            fullPublicKey: keypair.fullPublicKey,
             handle: handle.trim(),
           };
 
@@ -164,8 +183,12 @@ export function VerifyFlow({
       setNotice(
         usePostMode
           ? `Verified ${data.identity?.display || meta.label}! You can delete that temporary post now.`
-          : `Verified ${data.identity?.display || meta.label}! Keep the tag in your bio so any app can verify you live.`,
+          : `Verified ${data.identity?.display || meta.label}! Keep the tag in your bio so apps can verify you live.`,
       );
+      // Prompt Authenticator QR pairing gently once their first profile is verified
+      if (!data.unified.hasAuthenticator && !compact) {
+        setDrawer("pair");
+      }
     } catch {
       setError("Network error while checking your profile.");
     } finally {
@@ -189,6 +212,7 @@ export function VerifyFlow({
           platform: p,
           handle: h,
           publicKey: keypair.publicKey,
+          fullPublicKey: keypair.fullPublicKey,
           timestamp,
           signature,
         }),
@@ -210,146 +234,84 @@ export function VerifyFlow({
 
   return (
     <div className="space-y-4">
-      {/* Step 1: Your public key bio tag (generated locally via Web Crypto Ed25519) */}
+      {/* Step 1: Compact Post-Quantum Bio Tag */}
       <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-[#141414] p-3.5 space-y-2.5">
         <div className="flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-wider font-medium text-neutral-500 dark:text-neutral-400">
             <KeyRound className="w-3.5 h-3.5" />
-            <span>Your public bio tag</span>
+            <span>Step 1 · Copy into your bio</span>
           </span>
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => {
-                setShowKeyTools((v) => !v);
-                setKeyError(null);
-              }}
-              className="text-[11px] text-neutral-400 hover:text-neutral-800 dark:text-neutral-500 dark:hover:text-neutral-200 transition-colors cursor-pointer"
-            >
-              {showKeyTools ? "Hide key tools" : "Backup / import"}
-            </button>
-            <button
-              type="button"
-              onClick={copyBioTag}
-              className="inline-flex items-center gap-1 text-xs font-medium text-neutral-700 hover:text-black dark:text-neutral-200 dark:hover:text-white cursor-pointer"
-            >
-              {copiedTag ? (
-                <>
-                  <Check className="w-3.5 h-3.5 text-emerald-500" />
-                  <span>Copied</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3.5 h-3.5" />
-                  <span>Copy tag</span>
-                </>
-              )}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={copyBioTag}
+            className="inline-flex items-center gap-1 text-xs font-medium text-neutral-700 hover:text-black dark:text-neutral-200 dark:hover:text-white cursor-pointer"
+          >
+            {copiedTag ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-emerald-500" />
+                <span>Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5" />
+                <span>Copy tag</span>
+              </>
+            )}
+          </button>
         </div>
 
         <div className="rounded-xl bg-white dark:bg-[#0b0b0b] border border-neutral-200/90 dark:border-neutral-800 px-3 py-2.5 font-mono-code text-xs sm:text-[13px] text-black dark:text-white break-all select-all">
           {bioTag}
         </div>
 
-        <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
-          50 chars · Ed25519 keypair generated in your browser. Your private key
-          never leaves this device.
-        </p>
-
-        {showKeyTools && (
-          <div className="pt-2.5 mt-1 border-t border-neutral-200 dark:border-neutral-800 space-y-3 animate-fade-in">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={copySecretKey}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-neutral-300 dark:border-neutral-700 hover:border-black dark:hover:border-white text-xs font-medium transition-colors cursor-pointer"
-              >
-                {copiedSecret ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-emerald-500" />
-                    <span>Secret copied</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" />
-                    <span>Copy secret backup</span>
-                  </>
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={handleRotateKey}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-500 hover:text-black dark:hover:text-white text-xs font-medium transition-colors cursor-pointer"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>New keypair</span>
-              </button>
-            </div>
-
-            <form onSubmit={handleImportSecret} className="flex gap-2">
-              <input
-                type="password"
-                value={importInput}
-                onChange={(e) => setImportInput(e.target.value)}
-                placeholder="Paste noauth_sk:... from another device"
-                className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-white dark:bg-[#0b0b0b] border border-neutral-200 dark:border-neutral-800 font-mono-code text-xs text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-600 focus:outline-none focus:border-black dark:focus:border-white"
-              />
-              <button
-                type="submit"
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-black text-white dark:bg-white dark:text-[#0a0a0a] text-xs font-medium cursor-pointer shrink-0"
-              >
-                <Upload className="w-3 h-3" />
-                <span>Import</span>
-              </button>
-            </form>
-
-            {keyError && (
-              <p className="text-xs text-rose-600 dark:text-rose-400">
-                {keyError}
-              </p>
-            )}
-          </div>
-        )}
+        <div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-neutral-500 dark:text-neutral-400">
+          <span>Post-quantum ML-DSA-65 + Ed25519 · 54 chars</span>
+          <button
+            type="button"
+            onClick={() => toggleDrawer("unlock")}
+            className="underline underline-offset-2 hover:text-black dark:hover:text-white cursor-pointer"
+          >
+            Already set up? Unlock on this device
+          </button>
+        </div>
       </div>
 
       {/* Step 2: Crush Swipe-style 4-platform selector */}
-      <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-neutral-100 dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800">
-        {ALL_PLATFORMS.map((p) => {
-          const active = platform === p;
-          const isLinked = connectedPlatforms.has(p);
-          return (
-            <button
-              key={p}
-              type="button"
-              onClick={() => handleSelectPlatform(p)}
-              className={`relative inline-flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-medium transition-all cursor-pointer ${
-                active
-                  ? "bg-white dark:bg-[#1a1a1a] text-black dark:text-white shadow-xs"
-                  : "text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200"
-              }`}
-            >
-              <PlatformIcon platform={p} className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{PLATFORM_META[p].shortLabel}</span>
-              {isLinked && (
-                <span
-                  aria-label="Verified"
-                  className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"
-                />
-              )}
-            </button>
-          );
-        })}
-      </div>
+      <div className="space-y-3">
+        <div className="text-[11px] uppercase tracking-wider font-medium text-neutral-500 dark:text-neutral-400">
+          Step 2 · Verify your profile
+        </div>
 
-      {/* Step 3: Verify bio (or quick public post for FB/LinkedIn) */}
-      <form onSubmit={handleVerify} className="space-y-3">
-        {!usePostMode ? (
-          <div className="space-y-1.5">
-            <label className="block text-xs font-medium text-neutral-600 dark:text-neutral-400">
-              Paste the tag into your {meta.bioLocation}, then enter your{" "}
-              {meta.label} handle
-            </label>
+        <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-neutral-100 dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800">
+          {ALL_PLATFORMS.map((p) => {
+            const active = platform === p;
+            const isLinked = connectedPlatforms.has(p);
+            return (
+              <button
+                key={p}
+                type="button"
+                onClick={() => handleSelectPlatform(p)}
+                className={`relative inline-flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                  active
+                    ? "bg-white dark:bg-[#1a1a1a] text-black dark:text-white shadow-xs"
+                    : "text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200"
+                }`}
+              >
+                <PlatformIcon platform={p} className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{PLATFORM_META[p].shortLabel}</span>
+                {isLinked && (
+                  <span
+                    aria-label="Verified"
+                    className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"
+                  />
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        <form onSubmit={handleVerify} className="space-y-3">
+          {!usePostMode ? (
             <input
               type="text"
               value={handle}
@@ -358,84 +320,84 @@ export function VerifyFlow({
               required
               className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0d0d0d] border border-neutral-200 dark:border-neutral-800 text-sm text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-600 focus:outline-none focus:border-black dark:focus:border-white transition-colors"
             />
-          </div>
-        ) : (
-          <div className="space-y-2">
-            <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-              {platform === "linkedin"
-                ? "LinkedIn hides personal About sections from logged-out readers. Drop your tag in a quick Public LinkedIn post (or comment on an existing public post), paste the link below, then delete it right after."
-                : platform === "facebook"
-                  ? "Facebook keeps personal bios private. Create a quick Public Facebook post with your tag, tap Share → Copy link, paste it below, and delete the post right after."
-                  : `Create a quick Public ${meta.label} post with your tag, paste the post link below, then delete it right after.`}
-            </p>
-            <input
-              type="text"
-              inputMode="url"
-              value={postUrl}
-              onChange={(e) => setPostUrl(e.target.value)}
-              placeholder={meta.postPlaceholder}
-              required
-              className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0d0d0d] border border-neutral-200 dark:border-neutral-800 text-sm text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-600 focus:outline-none focus:border-black dark:focus:border-white transition-colors"
-            />
-          </div>
-        )}
-
-        {error && (
-          <p className="text-xs text-rose-600 dark:text-rose-400 leading-relaxed">
-            {error}
-          </p>
-        )}
-
-        {notice && (
-          <p className="text-xs text-emerald-700 dark:text-emerald-400 leading-relaxed">
-            {notice}
-          </p>
-        )}
-
-        <button
-          type="submit"
-          disabled={busy}
-          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-black text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200 text-sm font-medium transition-colors disabled:opacity-60 cursor-pointer"
-        >
-          {busy ? (
-            <Loader2 className="w-4 h-4 animate-spin" />
           ) : (
-            <ShieldCheck className="w-4 h-4" />
+            <div className="space-y-2">
+              <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                {platform === "linkedin"
+                  ? "Drop your tag in a quick Public LinkedIn post (or comment on an existing public post), paste the link below, then delete it right after."
+                  : platform === "facebook"
+                    ? "Create a quick Public Facebook post with your tag, tap Share → Copy link, paste it below, and delete it right after."
+                    : `Create a quick Public ${meta.label} post with your tag, paste the link below, then delete it right after.`}
+              </p>
+              <input
+                type="text"
+                inputMode="url"
+                value={postUrl}
+                onChange={(e) => setPostUrl(e.target.value)}
+                placeholder={meta.postPlaceholder}
+                required
+                className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0d0d0d] border border-neutral-200 dark:border-neutral-800 text-sm text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-600 focus:outline-none focus:border-black dark:focus:border-white transition-colors"
+              />
+            </div>
           )}
-          <span>
-            {usePostMode
-              ? `Verify ${meta.label} post`
-              : `Verify ${meta.label} bio`}
-          </span>
-        </button>
 
-        <div className="text-center">
+          {error && (
+            <p className="text-xs text-rose-600 dark:text-rose-400 leading-relaxed">
+              {error}
+            </p>
+          )}
+
+          {notice && (
+            <p className="text-xs text-emerald-700 dark:text-emerald-400 leading-relaxed">
+              {notice}
+            </p>
+          )}
+
           <button
-            type="button"
-            onClick={() => {
-              setUsePostMode((v) => !v);
-              setError(null);
-            }}
-            className="text-[11px] text-neutral-400 hover:text-neutral-700 dark:text-neutral-500 dark:hover:text-neutral-200 underline underline-offset-2 cursor-pointer"
+            type="submit"
+            disabled={busy}
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-black text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200 text-sm font-medium transition-colors disabled:opacity-60 cursor-pointer"
           >
-            {usePostMode
-              ? platform === "facebook"
-                ? "Have a public Facebook Page? Verify via bio instead"
-                : platform === "linkedin"
-                  ? "Have a fully public LinkedIn? Verify via About instead"
-                  : "Use bio verification instead (no post needed)"
-              : isPostFirstPlatform(platform)
-                ? "Use quick public post instead (recommended)"
-                : "Or verify with a public post instead"}
+            {busy ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <ShieldCheck className="w-4 h-4" />
+            )}
+            <span>
+              {usePostMode
+                ? `Verify ${meta.label} post`
+                : `Verify ${meta.label} bio`}
+            </span>
           </button>
-        </div>
-      </form>
+
+          <div className="text-center">
+            <button
+              type="button"
+              onClick={() => {
+                setUsePostMode((v) => !v);
+                setError(null);
+              }}
+              className="text-[11px] text-neutral-400 hover:text-neutral-700 dark:text-neutral-500 dark:hover:text-neutral-200 underline underline-offset-2 cursor-pointer"
+            >
+              {usePostMode
+                ? platform === "facebook"
+                  ? "Public Facebook Page? Verify via bio instead"
+                  : platform === "linkedin"
+                    ? "Public LinkedIn? Verify via About instead"
+                    : "Use bio verification instead"
+                : isPostFirstPlatform(platform)
+                  ? "Use quick public post instead (recommended)"
+                  : "Or verify with a public post instead"}
+            </button>
+          </div>
+        </form>
+      </div>
 
       {/* Connected profiles list */}
       {!compact && linkedProfiles.length > 0 && (
         <div className="pt-3 border-t border-neutral-100 dark:border-neutral-800/80 space-y-2">
           <div className="text-[11px] uppercase tracking-wider font-medium text-neutral-400 dark:text-neutral-500">
-            Linked to this public key ({linkedProfiles.length})
+            Linked to this key ({linkedProfiles.length})
           </div>
           <div className="space-y-1.5">
             {linkedProfiles.map((p) => {
@@ -482,6 +444,139 @@ export function VerifyFlow({
           </div>
         </div>
       )}
+
+      {/* Progressive disclosure bar: Authenticator App QR / Unlock / Secret backup */}
+      <div className="pt-3 border-t border-neutral-100 dark:border-neutral-800/80 space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => toggleDrawer("pair")}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-medium transition-colors cursor-pointer ${
+              drawer === "pair"
+                ? "border-black dark:border-white text-black dark:text-white"
+                : "border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:border-black dark:hover:border-white"
+            }`}
+          >
+            <QrCode className="w-3.5 h-3.5" />
+            <span>
+              {unified?.hasAuthenticator
+                ? "Authenticator paired"
+                : "Scan with Authenticator app"}
+            </span>
+            {unified?.hasAuthenticator && (
+              <Check className="w-3 h-3 text-emerald-500" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => toggleDrawer("backup")}
+            className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-full border text-xs font-medium transition-colors cursor-pointer ${
+              drawer === "backup"
+                ? "border-black dark:border-white text-black dark:text-white"
+                : "border-neutral-200 dark:border-neutral-800 text-neutral-500 dark:text-neutral-400 hover:text-black dark:hover:text-white"
+            }`}
+          >
+            <span>Key backup</span>
+            <ChevronDown
+              className={`w-3 h-3 transition-transform ${
+                drawer === "backup" ? "rotate-180" : ""
+              }`}
+            />
+          </button>
+        </div>
+
+        {drawer === "pair" && (
+          <AuthenticatorPairPanel
+            keypair={keypair}
+            unified={unified}
+            onPaired={() => onRefreshUnified?.(keypair.publicKey)}
+          />
+        )}
+
+        {drawer === "unlock" && (
+          <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-[#141414] p-4 space-y-3 animate-fade-in">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-900 dark:text-white">
+                <Smartphone className="w-3.5 h-3.5" />
+                <span>Unlock with Authenticator app</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setDrawer("none")}
+                className="text-[11px] text-neutral-400 hover:text-black dark:hover:text-white cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+            <AuthenticatorUnlockForm
+              onUnlocked={({ keypair: unlockedKp, unified: unlockedUnified }) => {
+                onKeypairChange(unlockedKp);
+                onUnifiedChange(unlockedUnified);
+                setDrawer("none");
+                setNotice(
+                  "Unlocked your post-quantum identity via Authenticator app!",
+                );
+              }}
+            />
+          </div>
+        )}
+
+        {drawer === "backup" && (
+          <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-[#141414] p-4 space-y-3 animate-fade-in">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={copySecretKey}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-neutral-300 dark:border-neutral-700 hover:border-black dark:hover:border-white text-xs font-medium transition-colors cursor-pointer"
+              >
+                {copiedSecret ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-500" />
+                    <span>Secret copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Copy secret backup</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={handleRotateKey}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-500 hover:text-black dark:hover:text-white text-xs font-medium transition-colors cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>New keypair</span>
+              </button>
+            </div>
+
+            <form onSubmit={handleImportSecret} className="flex gap-2">
+              <input
+                type="password"
+                value={importInput}
+                onChange={(e) => setImportInput(e.target.value)}
+                placeholder="Paste noauth_pq_sk:... from another device"
+                className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-white dark:bg-[#0b0b0b] border border-neutral-200 dark:border-neutral-800 font-mono-code text-xs text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-600 focus:outline-none focus:border-black dark:focus:border-white"
+              />
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-black text-white dark:bg-white dark:text-[#0a0a0a] text-xs font-medium cursor-pointer shrink-0"
+              >
+                <Upload className="w-3 h-3" />
+                <span>Import</span>
+              </button>
+            </form>
+
+            {keyError && (
+              <p className="text-xs text-rose-600 dark:text-rose-400">
+                {keyError}
+              </p>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

@@ -151,7 +151,7 @@ export function DeveloperSection() {
     window.open(url, "noauth-popup", "width=460,height=720");
   };
 
-  const lookupSnippet = `# 1. Resolve someone's public key + profile from IG / X / FB / LinkedIn
+  const lookupSnippet = `# 1. Resolve someone's post-quantum public key + profile from IG / X / FB / LinkedIn
 curl "${origin}/api/identity/twitter/uriv" \\
   -H "X-API-Key: ${displayKey}"
 
@@ -159,20 +159,20 @@ curl "${origin}/api/identity/twitter/uriv" \\
 curl "${origin}/api/key/<43-char-publicKey>" \\
   -H "X-API-Key: ${displayKey}"`;
 
-  const authSnippet = `// Drop-in "Sign in with NoAuth" (replaces custom social verification in Crush!)
-const challenge = \`Sign in to crush.uriv.me\\nnonce: \${crypto.randomUUID()}\`;
+  const authSnippet = `// Drop-in "Sign in with NoAuth" (post-quantum ML-DSA-65 + Ed25519)
+const challenge = \`Sign in to yourapp.com\\nnonce: \${crypto.randomUUID()}\`;
 const authUrl = new URL("${origin}/auth");
-authUrl.searchParams.set("app", "Crush");
+authUrl.searchParams.set("app", "Your App");
 authUrl.searchParams.set("challenge", challenge);
-authUrl.searchParams.set("redirect", "https://crush.uriv.me/api/auth/callback");
+authUrl.searchParams.set("redirect", "https://yourapp.com/auth/callback");
 
 // Redirect user (or open with mode=popup and listen for window "message")
 window.location.href = authUrl.toString();
 
 // Callback receives:
-// ?publicKey=...&signature=...&challenge=...&platform=twitter&handle=uriv`;
+// ?publicKey=<43-char-keyId>&signature=pq1:...&challenge=...&platform=twitter&handle=uriv`;
 
-  const verifySnippet = `// Option A: Verify signature + profile ownership via NoAuth API
+  const verifySnippet = `// Verify post-quantum ML-DSA-65 + Ed25519 signature + live social identity
 const res = await fetch("${origin}/api/verify", {
   method: "POST",
   headers: {
@@ -186,38 +186,28 @@ const res = await fetch("${origin}/api/verify", {
     signature,
   }),
 });
-const { verified, publicKey, unified } = await res.json();
-// unified.profiles -> every verified IG / X / FB / LinkedIn for this user!
-
-// Option B: Verify Ed25519 locally in Web Crypto (zero runtime trust!)
-const key = await crypto.subtle.importKey("raw", b64urlDecode(publicKey), { name: "Ed25519" }, false, ["verify"]);
-const ok = await crypto.subtle.verify({ name: "Ed25519" }, key, b64urlDecode(signature), new TextEncoder().encode(challenge));`;
+const { verified, postQuantum, algorithm, publicKey, unified } = await res.json();
+// postQuantum === true, algorithm === "ml-dsa-65+ed25519"
+// unified.profiles -> every verified IG / X / FB / LinkedIn for this user`;
 
   return (
-    <section id="developers" className="space-y-5">
-      <div className="space-y-1.5">
-        <p className="text-xs font-medium uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
-          For app developers
-        </p>
-        <h2 className="text-2xl font-semibold tracking-tight text-[#0a0a0a] dark:text-white">
-          Drop OAuth and custom scrapers — verify real identities in 1 API call.
-        </h2>
-        <p className="text-sm text-neutral-500 dark:text-neutral-400 leading-relaxed">
-          Register your email for an instant free API key. We only use it to
-          email you if endpoints or response formats ever change.
-        </p>
-      </div>
-
+    <section id="developers" className="space-y-4 animate-fade-in">
       {/* API Key Registration Card */}
       <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-5 space-y-4">
-        <div className="flex items-center justify-between gap-2">
-          <div className="inline-flex items-center gap-2 text-sm font-semibold text-neutral-900 dark:text-white">
-            <Mail className="w-4 h-4" />
-            <span>Get your API key</span>
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-2 text-sm font-semibold text-neutral-900 dark:text-white">
+              <Mail className="w-4 h-4" />
+              <span>Get your API key</span>
+            </div>
+            <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-900 text-neutral-600 dark:text-neutral-300">
+              Free forever
+            </span>
           </div>
-          <span className="text-[11px] text-neutral-400 dark:text-neutral-500">
-            Free · Instant · Email only for breaking-change alerts
-          </span>
+          <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+            No pricing tiers or credit cards. We only ask for your email so we
+            can message you if API URLs or formats ever change.
+          </p>
         </div>
 
         {apiKey ? (
@@ -250,9 +240,7 @@ const ok = await crypto.subtle.verify({ name: "Ed25519" }, key, b64urlDecode(sig
               </button>
             </div>
             <div className="flex items-center justify-between text-xs text-neutral-500 dark:text-neutral-400">
-              <span>
-                Your key is now pre-filled in all code snippets below.
-              </span>
+              <span>Pre-filled in the code snippets below.</span>
               <button
                 type="button"
                 onClick={() => {
@@ -306,7 +294,7 @@ const ok = await crypto.subtle.verify({ name: "Ed25519" }, key, b64urlDecode(sig
               ) : (
                 <KeyRound className="w-4 h-4" />
               )}
-              <span>Get instant API key</span>
+              <span>Get instant free API key</span>
             </button>
           </form>
         )}
@@ -317,9 +305,9 @@ const ok = await crypto.subtle.verify({ name: "Ed25519" }, key, b64urlDecode(sig
         <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-neutral-100 dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800">
           {(
             [
-              { id: "lookup", label: "1. Lookup API", icon: Terminal },
-              { id: "auth", label: "2. /auth Sign-in", icon: ExternalLink },
-              { id: "verify", label: "3. Verify Sig", icon: Code2 },
+              { id: "lookup", label: "1. Lookup", icon: Terminal },
+              { id: "auth", label: "2. /auth", icon: ExternalLink },
+              { id: "verify", label: "3. Verify", icon: Code2 },
             ] as const
           ).map((tab) => {
             const Icon = tab.icon;
@@ -345,11 +333,11 @@ const ok = await crypto.subtle.verify({ name: "Ed25519" }, key, b64urlDecode(sig
         {activeTab === "lookup" && (
           <div className="space-y-3">
             <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-              Query any Instagram, X/Twitter, Facebook, or LinkedIn handle to
-              get their verified Ed25519 public key, profile photo, clean bio,
-              highlights, and every other social profile linked to the same key.
-              Add <span className="font-mono-code">?refresh=1</span> to force a
-              live bio re-check.
+              Look up any Instagram, X, Facebook, or LinkedIn handle to get
+              their post-quantum public key, clean profile metadata, and every
+              other social profile bound to that key. Add{" "}
+              <span className="font-mono-code">?refresh=1</span> for a live bio
+              check.
             </p>
             <CodeBlock label="bash · curl" code={lookupSnippet} />
           </div>
@@ -359,10 +347,8 @@ const ok = await crypto.subtle.verify({ name: "Ed25519" }, key, b64urlDecode(sig
           <div className="space-y-3">
             <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
               Send users to <span className="font-mono-code">/auth</span> with a
-              random challenge. If they already set up NoAuth, sign-in is 1
-              click. If not, NoAuth walks them through pasting their key in
-              their bio, signs your challenge locally with Ed25519, and returns
-              them to your app.
+              random challenge. Returning users sign in with 1 click (or their
+              Authenticator app on a new device) using ML-DSA-65 + Ed25519.
             </p>
             <CodeBlock label="typescript · sign-in flow" code={authSnippet} />
             <div className="flex items-center justify-between gap-3 pt-1">
@@ -372,21 +358,26 @@ const ok = await crypto.subtle.verify({ name: "Ed25519" }, key, b64urlDecode(sig
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border border-neutral-300 dark:border-neutral-700 hover:border-black dark:hover:border-white text-xs font-medium transition-colors cursor-pointer"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
-                <span>Try /auth popup right now</span>
+                <span>Try /auth popup</span>
               </button>
               <span className="text-[11px] text-neutral-400 dark:text-neutral-500">
-                Signs a live challenge with your local key
+                Signs a live post-quantum challenge
               </span>
             </div>
             {demoCallback && (
-              <div className="space-y-1.5 animate-fade-in">
-                <div className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
-                  Signed callback received from /auth popup:
-                </div>
-                <pre className="rounded-xl bg-neutral-50 dark:bg-[#0b0b0b] border border-neutral-200 dark:border-neutral-800 p-3 font-mono-code text-[11px] text-neutral-700 dark:text-neutral-300 overflow-x-auto">
-                  {JSON.stringify(demoCallback, null, 2)}
-                </pre>
-              </div>
+              <pre className="rounded-xl bg-neutral-50 dark:bg-[#0b0b0b] border border-neutral-200 dark:border-neutral-800 p-3 font-mono-code text-[11px] text-neutral-700 dark:text-neutral-300 overflow-x-auto animate-fade-in">
+                {JSON.stringify(
+                  {
+                    ...demoCallback,
+                    signature:
+                      typeof demoCallback.signature === "string"
+                        ? `${demoCallback.signature.slice(0, 48)}… (${demoCallback.signature.length} chars)`
+                        : demoCallback.signature,
+                  },
+                  null,
+                  2,
+                )}
+              </pre>
             )}
           </div>
         )}
@@ -394,50 +385,14 @@ const ok = await crypto.subtle.verify({ name: "Ed25519" }, key, b64urlDecode(sig
         {activeTab === "verify" && (
           <div className="space-y-3">
             <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-              Verify the signed challenge either via{" "}
-              <span className="font-mono-code">POST /api/verify</span> (which
-              checks both the Ed25519 signature and the live social profile
-              binding) or directly in your own backend with native Web Crypto.
+              Verify both the NIST FIPS 204{" "}
+              <span className="font-mono-code">ML-DSA-65</span> and{" "}
+              <span className="font-mono-code">Ed25519</span> signatures plus
+              social profile ownership in one call.
             </p>
-            <CodeBlock label="typescript · backend verification" code={verifySnippet} />
+            <CodeBlock label="typescript · verify" code={verifySnippet} />
           </div>
         )}
-
-        {/* Endpoint cheat sheet */}
-        <div className="pt-3 border-t border-neutral-100 dark:border-neutral-800/80 grid grid-cols-1 gap-1.5 text-[11px]">
-          <div className="flex items-center justify-between gap-2 font-mono-code">
-            <span className="text-neutral-800 dark:text-neutral-200">
-              POST /api/developers/register
-            </span>
-            <span className="text-neutral-400 dark:text-neutral-500">
-              email → API key
-            </span>
-          </div>
-          <div className="flex items-center justify-between gap-2 font-mono-code">
-            <span className="text-neutral-800 dark:text-neutral-200">
-              GET /api/identity/:platform/:handle
-            </span>
-            <span className="text-neutral-400 dark:text-neutral-500">
-              handle → public key + profile
-            </span>
-          </div>
-          <div className="flex items-center justify-between gap-2 font-mono-code">
-            <span className="text-neutral-800 dark:text-neutral-200">
-              GET /api/key/:publicKey
-            </span>
-            <span className="text-neutral-400 dark:text-neutral-500">
-              key → all linked profiles
-            </span>
-          </div>
-          <div className="flex items-center justify-between gap-2 font-mono-code">
-            <span className="text-neutral-800 dark:text-neutral-200">
-              POST /api/verify
-            </span>
-            <span className="text-neutral-400 dark:text-neutral-500">
-              verify Ed25519 signature
-            </span>
-          </div>
-        </div>
       </div>
     </section>
   );

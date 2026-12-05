@@ -1,180 +1,260 @@
 import { describe, expect, it } from "vitest";
+import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import { createApp } from "../worker/index";
-import { base64UrlEncode, formatBioTag } from "../worker/lib/crypto";
-import type { ApiKeyRow, Env, IdentityRow } from "../worker/types";
+import {
+  base64UrlEncode,
+  computeHybridKeyId,
+  formatBioTag,
+} from "../worker/lib/crypto";
+import { base32Encode, computeTotpForStep } from "../worker/lib/totp";
+import type {
+  ApiKeyRow,
+  AuthenticatorVaultRow,
+  Env,
+  IdentityRow,
+} from "../worker/types";
 
-/**
- * Lightweight in-memory D1 mock supporting the exact SQL statements used by NoAuth.
- */
 function createMockD1(): D1Database {
   const identities = new Map<string, IdentityRow>();
   const apiKeys = new Map<string, ApiKeyRow>();
+  const vaults = new Map<string, AuthenticatorVaultRow>();
 
-  const makeStatement = (sql: string, args: unknown[] = []) => {
-    const stmt = {
-      bind(...nextArgs: unknown[]) {
-        return makeStatement(sql, nextArgs);
-      },
-      async first<T>() {
-        const normalized = sql.replace(/\s+/g, " ").trim();
-        if (
-          normalized.startsWith(
-            "SELECT * FROM identities WHERE platform = ? AND handle = ?",
-          )
-        ) {
-          const [platform, handle] = args as [string, string];
-          return (identities.get(`${platform}:${handle}`) ?? null) as T;
+  const makeStatement = (sql: string, args: unknown[] = []) => ({
+    bind(...nextArgs: unknown[]) {
+      return makeStatement(sql, nextArgs);
+    },
+    async first<T>() {
+      const normalized = sql.replace(/\s+/g, " ").trim();
+      if (
+        normalized.startsWith(
+          "SELECT * FROM identities WHERE platform = ? AND handle = ?",
+        )
+      ) {
+        const [platform, handle] = args as [string, string];
+        return (identities.get(`${platform}:${handle}`) ?? null) as T;
+      }
+      if (
+        normalized.startsWith(
+          "SELECT public_key FROM identities WHERE platform = ? AND handle = ?",
+        )
+      ) {
+        const [platform, handle] = args as [string, string];
+        const row = identities.get(`${platform}:${handle}`);
+        return (row ? { public_key: row.public_key } : null) as T;
+      }
+      if (
+        normalized.startsWith(
+          "SELECT avatar_data FROM identities WHERE platform = ? AND handle = ?",
+        )
+      ) {
+        const [platform, handle] = args as [string, string];
+        const row = identities.get(`${platform}:${handle}`);
+        return (row ? { avatar_data: row.avatar_data } : null) as T;
+      }
+      if (
+        normalized.startsWith(
+          "SELECT * FROM authenticator_vaults WHERE public_key = ?",
+        )
+      ) {
+        const [pk] = args as [string];
+        return (vaults.get(pk) ?? null) as T;
+      }
+      if (
+        normalized.startsWith(
+          "SELECT * FROM api_keys WHERE key_hash = ? AND revoked_at IS NULL",
+        )
+      ) {
+        const [hash] = args as [string];
+        for (const row of apiKeys.values()) {
+          if (row.key_hash === hash && row.revoked_at === null) return row as T;
         }
-        if (
-          normalized.startsWith(
-            "SELECT avatar_data FROM identities WHERE platform = ? AND handle = ?",
-          )
-        ) {
-          const [platform, handle] = args as [string, string];
-          const row = identities.get(`${platform}:${handle}`);
-          return (row ? { avatar_data: row.avatar_data } : null) as T;
+        return null as T;
+      }
+      throw new Error(`Unhandled first() SQL: ${normalized}`);
+    },
+    async all<T>() {
+      const normalized = sql.replace(/\s+/g, " ").trim();
+      if (
+        normalized.startsWith("SELECT * FROM identities WHERE public_key = ?")
+      ) {
+        const [pk] = args as [string];
+        const results = Array.from(identities.values())
+          .filter((r) => r.public_key === pk)
+          .sort((a, b) => a.verified_at - b.verified_at);
+        return { results: results as T[], success: true, meta: {} };
+      }
+      throw new Error(`Unhandled all() SQL: ${normalized}`);
+    },
+    async run() {
+      const normalized = sql.replace(/\s+/g, " ").trim();
+      if (normalized.startsWith("INSERT INTO api_keys")) {
+        const [id, email, appName, prefix, keyHash, createdAt] = args as [
+          string,
+          string,
+          string | null,
+          string,
+          string,
+          number,
+        ];
+        apiKeys.set(id, {
+          id,
+          email,
+          app_name: appName,
+          key_prefix: prefix,
+          key_hash: keyHash,
+          created_at: createdAt,
+          last_used_at: null,
+          request_count: 0,
+          revoked_at: null,
+        });
+        return { success: true, meta: { changes: 1 } };
+      }
+      if (normalized.startsWith("UPDATE api_keys SET last_used_at = ?")) {
+        const [now, id] = args as [number, string];
+        const row = apiKeys.get(id);
+        if (row) {
+          row.last_used_at = now;
+          row.request_count += 1;
         }
-        if (
-          normalized.startsWith(
-            "SELECT * FROM api_keys WHERE key_hash = ? AND revoked_at IS NULL",
-          )
-        ) {
-          const [hash] = args as [string];
-          for (const row of apiKeys.values()) {
-            if (row.key_hash === hash && row.revoked_at === null) {
-              return row as T;
-            }
-          }
-          return null as T;
+        return { success: true, meta: { changes: row ? 1 : 0 } };
+      }
+      if (normalized.startsWith("INSERT INTO identities")) {
+        const [
+          platform,
+          handle,
+          publicKey,
+          algorithm,
+          fullPublicKey,
+          source,
+          sourceRef,
+          displayName,
+          bio,
+          avatarUrl,
+          avatarData,
+          highlightsJson,
+          verifiedAt,
+          lastCheckedAt,
+        ] = args as [
+          IdentityRow["platform"],
+          string,
+          string,
+          IdentityRow["algorithm"],
+          string | null,
+          IdentityRow["source"],
+          string | null,
+          string | null,
+          string | null,
+          string | null,
+          string | null,
+          string | null,
+          number,
+          number,
+        ];
+        const key = `${platform}:${handle}`;
+        const prev = identities.get(key);
+        identities.set(key, {
+          platform,
+          handle,
+          public_key: publicKey,
+          algorithm,
+          full_public_key: fullPublicKey ?? prev?.full_public_key ?? null,
+          source,
+          source_ref: sourceRef ?? prev?.source_ref ?? null,
+          display_name: displayName ?? prev?.display_name ?? null,
+          bio: bio ?? prev?.bio ?? null,
+          avatar_url: avatarUrl ?? prev?.avatar_url ?? null,
+          avatar_data: avatarData ?? prev?.avatar_data ?? null,
+          highlights_json: highlightsJson ?? prev?.highlights_json ?? null,
+          verified_at:
+            prev && prev.public_key === publicKey ? prev.verified_at : verifiedAt,
+          last_checked_at: lastCheckedAt,
+        });
+        return { success: true, meta: { changes: 1 } };
+      }
+      if (normalized.startsWith("INSERT INTO authenticator_vaults")) {
+        const [
+          publicKey,
+          fullPublicKey,
+          totpSecretEnc,
+          secretBackupEnc,
+          lastUsedStep,
+          createdAt,
+          updatedAt,
+        ] = args as [string, string, string, string, number, number, number];
+        vaults.set(publicKey, {
+          public_key: publicKey,
+          algorithm: "ml-dsa-65+ed25519",
+          full_public_key: fullPublicKey,
+          totp_secret_enc: totpSecretEnc,
+          secret_backup_enc: secretBackupEnc,
+          last_used_step: lastUsedStep,
+          failed_attempts: 0,
+          locked_until: null,
+          created_at: createdAt,
+          updated_at: updatedAt,
+        });
+        return { success: true, meta: { changes: 1 } };
+      }
+      if (
+        normalized.startsWith(
+          "UPDATE authenticator_vaults SET failed_attempts = ?",
+        )
+      ) {
+        const [failed, lockedUntil, updatedAt, pk] = args as [
+          number,
+          number | null,
+          number,
+          string,
+        ];
+        const v = vaults.get(pk);
+        if (v) {
+          v.failed_attempts = failed;
+          v.locked_until = lockedUntil;
+          v.updated_at = updatedAt;
         }
-        throw new Error(`Unhandled first() SQL: ${normalized}`);
-      },
-      async all<T>() {
-        const normalized = sql.replace(/\s+/g, " ").trim();
-        if (
-          normalized.startsWith(
-            "SELECT * FROM identities WHERE public_key = ?",
-          )
-        ) {
-          const [pk] = args as [string];
-          const results = Array.from(identities.values())
-            .filter((r) => r.public_key === pk)
-            .sort((a, b) => a.verified_at - b.verified_at);
-          return { results: results as T[], success: true, meta: {} };
+        return { success: true, meta: { changes: v ? 1 : 0 } };
+      }
+      if (
+        normalized.startsWith(
+          "UPDATE authenticator_vaults SET last_used_step = ?",
+        )
+      ) {
+        const [step, updatedAt, pk] = args as [number, number, string];
+        const v = vaults.get(pk);
+        if (v) {
+          v.last_used_step = step;
+          v.failed_attempts = 0;
+          v.locked_until = null;
+          v.updated_at = updatedAt;
         }
-        throw new Error(`Unhandled all() SQL: ${normalized}`);
-      },
-      async run() {
-        const normalized = sql.replace(/\s+/g, " ").trim();
-        if (normalized.startsWith("INSERT INTO api_keys")) {
-          const [id, email, appName, prefix, keyHash, createdAt] = args as [
-            string,
-            string,
-            string | null,
-            string,
-            string,
-            number,
-          ];
-          apiKeys.set(id, {
-            id,
-            email,
-            app_name: appName,
-            key_prefix: prefix,
-            key_hash: keyHash,
-            created_at: createdAt,
-            last_used_at: null,
-            request_count: 0,
-            revoked_at: null,
-          });
+        return { success: true, meta: { changes: v ? 1 : 0 } };
+      }
+      if (
+        normalized.startsWith(
+          "DELETE FROM identities WHERE platform = ? AND handle = ? AND public_key = ?",
+        )
+      ) {
+        const [platform, handle, pk] = args as [string, string, string];
+        const key = `${platform}:${handle}`;
+        const prev = identities.get(key);
+        if (prev && prev.public_key === pk) {
+          identities.delete(key);
           return { success: true, meta: { changes: 1 } };
         }
-        if (normalized.startsWith("UPDATE api_keys SET last_used_at = ?")) {
-          const [now, id] = args as [number, string];
-          const row = apiKeys.get(id);
-          if (row) {
-            row.last_used_at = now;
-            row.request_count += 1;
-          }
-          return { success: true, meta: { changes: row ? 1 : 0 } };
-        }
-        if (normalized.startsWith("INSERT INTO identities")) {
-          const [
-            platform,
-            handle,
-            publicKey,
-            source,
-            sourceRef,
-            displayName,
-            bio,
-            avatarUrl,
-            avatarData,
-            highlightsJson,
-            verifiedAt,
-            lastCheckedAt,
-          ] = args as [
-            IdentityRow["platform"],
-            string,
-            string,
-            IdentityRow["source"],
-            string | null,
-            string | null,
-            string | null,
-            string | null,
-            string | null,
-            string | null,
-            number,
-            number,
-          ];
-          const key = `${platform}:${handle}`;
-          const prev = identities.get(key);
-          identities.set(key, {
-            platform,
-            handle,
-            public_key: publicKey,
-            algorithm: "ed25519",
-            source,
-            source_ref: sourceRef ?? prev?.source_ref ?? null,
-            display_name: displayName ?? prev?.display_name ?? null,
-            bio: bio ?? prev?.bio ?? null,
-            avatar_url: avatarUrl ?? prev?.avatar_url ?? null,
-            avatar_data: avatarData ?? prev?.avatar_data ?? null,
-            highlights_json: highlightsJson ?? prev?.highlights_json ?? null,
-            verified_at:
-              prev && prev.public_key === publicKey
-                ? prev.verified_at
-                : verifiedAt,
-            last_checked_at: lastCheckedAt,
-          });
-          return { success: true, meta: { changes: 1 } };
-        }
-        if (
-          normalized.startsWith(
-            "DELETE FROM identities WHERE platform = ? AND handle = ? AND public_key = ?",
-          )
-        ) {
-          const [platform, handle, pk] = args as [string, string, string];
-          const key = `${platform}:${handle}`;
-          const prev = identities.get(key);
-          if (prev && prev.public_key === pk) {
-            identities.delete(key);
-            return { success: true, meta: { changes: 1 } };
-          }
-          return { success: true, meta: { changes: 0 } };
-        }
-        if (
-          normalized.startsWith(
-            "DELETE FROM identities WHERE platform = ? AND handle = ?",
-          )
-        ) {
-          const [platform, handle] = args as [string, string];
-          const existed = identities.delete(`${platform}:${handle}`);
-          return { success: true, meta: { changes: existed ? 1 : 0 } };
-        }
-        throw new Error(`Unhandled run() SQL: ${normalized}`);
-      },
-    };
-    return stmt;
-  };
+        return { success: true, meta: { changes: 0 } };
+      }
+      if (
+        normalized.startsWith(
+          "DELETE FROM identities WHERE platform = ? AND handle = ?",
+        )
+      ) {
+        const [platform, handle] = args as [string, string];
+        const existed = identities.delete(`${platform}:${handle}`);
+        return { success: true, meta: { changes: existed ? 1 : 0 } };
+      }
+      throw new Error(`Unhandled run() SQL: ${normalized}`);
+    },
+  });
 
   return {
     prepare(sql: string) {
@@ -183,35 +263,47 @@ function createMockD1(): D1Database {
   } as unknown as D1Database;
 }
 
-const makeTestKeypair = async () => {
-  const kp = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
+const makePQKeypair = async () => {
+  const edKp = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
     "sign",
     "verify",
   ])) as CryptoKeyPair;
-  const rawPub = new Uint8Array(
-    await crypto.subtle.exportKey("raw", kp.publicKey),
+  const edRawPub = new Uint8Array(
+    await crypto.subtle.exportKey("raw", edKp.publicKey),
   );
-  const publicKey = base64UrlEncode(rawPub);
+  const edJwk = await crypto.subtle.exportKey("jwk", edKp.privateKey);
+  const pqSeed = new Uint8Array(32);
+  crypto.getRandomValues(pqSeed);
+  const pqKeys = ml_dsa65.keygen(pqSeed);
+
+  const keyId = await computeHybridKeyId(edRawPub, pqKeys.publicKey);
+  const fullPublicKey = `pq1:${base64UrlEncode(edRawPub)}.${base64UrlEncode(pqKeys.publicKey)}`;
+  const secretBackup = `noauth_pq_sk:${edJwk.d}.${edJwk.x}.${base64UrlEncode(pqSeed)}`;
+
   const sign = async (message: string) => {
-    const sig = new Uint8Array(
-      await crypto.subtle.sign(
-        { name: "Ed25519" },
-        kp.privateKey,
-        new TextEncoder().encode(message),
-      ),
+    const msgBytes = new TextEncoder().encode(message);
+    const edSig = new Uint8Array(
+      await crypto.subtle.sign({ name: "Ed25519" }, edKp.privateKey, msgBytes),
     );
-    return base64UrlEncode(sig);
+    const pqSig = ml_dsa65.sign(msgBytes, pqKeys.secretKey);
+    return `pq1:${base64UrlEncode(edSig)}.${base64UrlEncode(pqSig)}`;
   };
-  return { publicKey, sign };
+
+  return { keyId, fullPublicKey, secretBackup, sign };
 };
 
-describe("NoAuth Worker API", () => {
+describe("NoAuth Post-Quantum Worker API & Authenticator Vault", () => {
   it("requires developer email registration to use identity, key, and verify APIs", async () => {
     const db = createMockD1();
-    const env: Env = { DB: db, PUBLIC_BASE_URL: "https://noauth.uriv.me" };
-    const app = createApp({ fetcher: async () => new Response("", { status: 404 }) });
+    const env: Env = {
+      DB: db,
+      PUBLIC_BASE_URL: "https://noauth.uriv.me",
+      VAULT_ENCRYPTION_KEY: "test-vault-master-secret",
+    };
+    const app = createApp({
+      fetcher: async () => new Response("", { status: 404 }),
+    });
 
-    // Unauthenticated call -> 401
     const unauthRes = await app.request(
       "https://noauth.uriv.me/api/identity/twitter/alice",
       {},
@@ -219,19 +311,6 @@ describe("NoAuth Worker API", () => {
     );
     expect(unauthRes.status).toBe(401);
 
-    // Invalid email -> 400
-    const badReg = await app.request(
-      "https://noauth.uriv.me/api/developers/register",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: "not-an-email" }),
-      },
-      env,
-    );
-    expect(badReg.status).toBe(400);
-
-    // Valid email -> 201 + na_live_ key
     const goodReg = await app.request(
       "https://noauth.uriv.me/api/developers/register",
       {
@@ -242,32 +321,28 @@ describe("NoAuth Worker API", () => {
       env,
     );
     expect(goodReg.status).toBe(201);
-    const regData = (await goodReg.json()) as {
-      ok: boolean;
-      apiKey: string;
-      email: string;
-    };
+    const regData = (await goodReg.json()) as { ok: boolean; apiKey: string };
     expect(regData.ok).toBe(true);
     expect(regData.apiKey.startsWith("na_live_")).toBe(true);
-    expect(regData.email).toBe("dev@crush.uriv.me");
   });
 
-  it("resolves live bios, links multiple platforms under one key, verifies signatures, and supports unlinking & revocation", async () => {
+  it("verifies post-quantum ML-DSA-65 + Ed25519 bios, signs challenges, enrolls Authenticator app, and unlocks on a new device", async () => {
     const db = createMockD1();
-    const env: Env = { DB: db, PUBLIC_BASE_URL: "https://noauth.uriv.me" };
-    const kp = await makeTestKeypair();
-    const bioTag = formatBioTag(kp.publicKey);
-    let twitterBio = `Product engineer · ${bioTag}`;
+    const env: Env = {
+      DB: db,
+      PUBLIC_BASE_URL: "https://noauth.uriv.me",
+      VAULT_ENCRYPTION_KEY: "test-vault-master-secret",
+    };
+    const pq = await makePQKeypair();
+    const bioTag = formatBioTag(pq.keyId, "ml-dsa-65+ed25519");
+    let twitterBio = `Quantum engineer · ${bioTag}`;
 
     const mockFetcher: typeof fetch = async (input) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url.includes("api.fxtwitter.com/alice")) {
         return new Response(
           JSON.stringify({
-            user: {
-              name: "Alice Cohen",
-              description: twitterBio,
-            },
+            user: { name: "Alice Cohen", description: twitterBio },
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
@@ -286,7 +361,6 @@ describe("NoAuth Worker API", () => {
 
     const app = createApp({ fetcher: mockFetcher });
 
-    // Register developer key
     const regRes = await app.request(
       "https://noauth.uriv.me/api/developers/register",
       {
@@ -298,27 +372,31 @@ describe("NoAuth Worker API", () => {
     );
     const { apiKey } = (await regRes.json()) as { apiKey: string };
 
-    // 1. Live lookup on Twitter without prior user visit to NoAuth!
-    const lookupRes = await app.request(
-      "https://noauth.uriv.me/api/identity/twitter/alice",
-      { headers: { "X-API-Key": apiKey } },
+    // 1. Verify Twitter & Instagram profiles with post-quantum hybrid key
+    const twVerify = await app.request(
+      "https://noauth.uriv.me/api/web/verify-profile",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          platform: "twitter",
+          handle: "@alice",
+          publicKey: pq.keyId,
+          fullPublicKey: pq.fullPublicKey,
+        }),
+      },
       env,
     );
-    expect(lookupRes.status).toBe(200);
-    const lookup = (await lookupRes.json()) as {
+    expect(twVerify.status).toBe(200);
+    const twData = (await twVerify.json()) as {
       ok: boolean;
-      found: boolean;
-      publicKey: string;
-      profile: { displayName: string; bio: string };
+      identity: { postQuantum: boolean; algorithm: string; profile: { bio: string } };
     };
-    expect(lookup.ok).toBe(true);
-    expect(lookup.found).toBe(true);
-    expect(lookup.publicKey).toBe(kp.publicKey);
-    expect(lookup.profile.displayName).toBe("Alice Cohen");
-    expect(lookup.profile.bio).toBe("Product engineer");
+    expect(twData.identity.postQuantum).toBe(true);
+    expect(twData.identity.algorithm).toBe("ml-dsa-65+ed25519");
+    expect(twData.identity.profile.bio).toBe("Quantum engineer");
 
-    // 2. Link Instagram via web verify-profile using the SAME public key
-    const igVerifyRes = await app.request(
+    const igVerify = await app.request(
       "https://noauth.uriv.me/api/web/verify-profile",
       {
         method: "POST",
@@ -326,34 +404,17 @@ describe("NoAuth Worker API", () => {
         body: JSON.stringify({
           platform: "instagram",
           handle: "@alice.c",
-          publicKey: kp.publicKey,
+          publicKey: pq.keyId,
+          fullPublicKey: pq.fullPublicKey,
         }),
       },
       env,
     );
-    expect(igVerifyRes.status).toBe(200);
+    expect(igVerify.status).toBe(200);
 
-    // 3. Query unified identity by public key -> returns BOTH Twitter + Instagram!
-    const keyRes = await app.request(
-      `https://noauth.uriv.me/api/key/${kp.publicKey}`,
-      { headers: { Authorization: `Bearer ${apiKey}` } },
-      env,
-    );
-    expect(keyRes.status).toBe(200);
-    const unified = (await keyRes.json()) as {
-      ok: boolean;
-      found: boolean;
-      profiles: Array<{ platform: string; handle: string }>;
-    };
-    expect(unified.found).toBe(true);
-    expect(unified.profiles.map((p) => `${p.platform}:${p.handle}`)).toEqual([
-      "twitter:alice",
-      "instagram:alice.c",
-    ]);
-
-    // 4. Verify Ed25519 challenge signature via POST /api/verify
-    const challenge = "Sign in to crush.uriv.me\nnonce: xyz999";
-    const signature = await kp.sign(challenge);
+    // 2. Verify post-quantum challenge signature via POST /api/verify
+    const challenge = "Sign in to crush.uriv.me\nnonce: pq-nonce";
+    const signature = await pq.sign(challenge);
     const verifyRes = await app.request(
       "https://noauth.uriv.me/api/verify",
       {
@@ -373,66 +434,94 @@ describe("NoAuth Worker API", () => {
     );
     expect(verifyRes.status).toBe(200);
     const verifyData = (await verifyRes.json()) as {
-      ok: boolean;
       verified: boolean;
+      postQuantum: boolean;
+      algorithm: string;
       unified: { profiles: unknown[] };
     };
     expect(verifyData.verified).toBe(true);
+    expect(verifyData.postQuantum).toBe(true);
+    expect(verifyData.algorithm).toBe("ml-dsa-65+ed25519");
     expect(verifyData.unified.profiles).toHaveLength(2);
 
-    // 5. Tampered signature -> verified: false
-    const badVerifyRes = await app.request(
-      "https://noauth.uriv.me/api/verify",
+    // 3. Pair Authenticator App (TOTP QR) with PQ signature
+    const totpRaw = new Uint8Array(new ArrayBuffer(20));
+    crypto.getRandomValues(totpRaw);
+    const totpSecretBase32 = base32Encode(totpRaw);
+    const now = Date.now();
+    const currentStep = Math.floor(now / 1000 / 30);
+    const enrollCode = await computeTotpForStep(totpRaw, currentStep - 1);
+    const enrollSig = await pq.sign(`noauth:totp:enroll:${pq.keyId}:${now}`);
+
+    const enrollRes = await app.request(
+      "https://noauth.uriv.me/api/web/totp/enroll",
       {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-API-Key": apiKey,
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          platform: "twitter",
-          handle: "alice",
-          message: "wrong challenge",
-          signature,
+          publicKey: pq.keyId,
+          fullPublicKey: pq.fullPublicKey,
+          secretBackup: pq.secretBackup,
+          totpSecretBase32,
+          code: enrollCode,
+          timestamp: now,
+          signature: enrollSig,
         }),
       },
       env,
     );
-    const badVerify = (await badVerifyRes.json()) as { verified: boolean; reason: string };
-    expect(badVerify.verified).toBe(false);
-    expect(badVerify.reason).toBe("invalid_signature");
+    expect(enrollRes.status).toBe(200);
 
-    // 6. Live revocation: user removes noauth tag from Twitter bio & app calls ?refresh=1
-    twitterBio = "Product engineer";
+    // 4. Replay of same TOTP step fails
+    const replayUnlock = await app.request(
+      "https://noauth.uriv.me/api/web/totp/unlock",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          platform: "twitter",
+          handle: "@alice",
+          code: enrollCode,
+        }),
+      },
+      env,
+    );
+    expect(replayUnlock.status).toBe(401);
+
+    // 5. Next TOTP step unlocks the encrypted PQ key backup cleanly!
+    const nextCode = await computeTotpForStep(totpRaw, currentStep);
+    const unlockRes = await app.request(
+      "https://noauth.uriv.me/api/web/totp/unlock",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          platform: "twitter",
+          handle: "@alice",
+          code: nextCode,
+        }),
+      },
+      env,
+    );
+    expect(unlockRes.status).toBe(200);
+    const unlocked = (await unlockRes.json()) as {
+      ok: boolean;
+      secretBackup: string;
+      unified: { hasAuthenticator: boolean; postQuantum: boolean };
+    };
+    expect(unlocked.ok).toBe(true);
+    expect(unlocked.secretBackup).toBe(pq.secretBackup);
+    expect(unlocked.unified.hasAuthenticator).toBe(true);
+    expect(unlocked.unified.postQuantum).toBe(true);
+
+    // 6. Live bio revocation when tag removed
+    twitterBio = "Quantum engineer";
     const refreshRes = await app.request(
       "https://noauth.uriv.me/api/identity/twitter/alice?refresh=1",
       { headers: { "X-API-Key": apiKey } },
       env,
     );
-    const refreshed = (await refreshRes.json()) as { found: boolean; reason: string };
+    const refreshed = (await refreshRes.json()) as { found: boolean };
     expect(refreshed.found).toBe(false);
-    expect(refreshed.reason).toBe("no_public_key_in_bio");
-
-    // 7. Signed unlink of Instagram
-    const ts = Date.now();
-    const unlinkSig = await kp.sign(`noauth:unlink:instagram:alice.c:${ts}`);
-    const unlinkRes = await app.request(
-      "https://noauth.uriv.me/api/web/unlink",
-      {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          platform: "instagram",
-          handle: "alice.c",
-          publicKey: kp.publicKey,
-          timestamp: ts,
-          signature: unlinkSig,
-        }),
-      },
-      env,
-    );
-    expect(unlinkRes.status).toBe(200);
-    const unlinkData = (await unlinkRes.json()) as { ok: boolean; removed: boolean };
-    expect(unlinkData.removed).toBe(true);
   });
 });

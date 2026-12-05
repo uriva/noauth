@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  ArrowDown,
+  ChevronDown,
   Code2,
   Eye,
   KeyRound,
@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import {
   loadOrCreateKeypair,
-  type StoredKeypair,
+  type StoredPQKeypair,
 } from "./lib/clientCrypto";
 import { AuthPage } from "./components/AuthPage";
 import { DeveloperSection } from "./components/DeveloperSection";
@@ -23,6 +23,8 @@ import {
 import { VerifyFlow } from "./components/VerifyFlow";
 
 type Theme = "light" | "dark";
+type ActiveSection = "setup" | "lookup" | "developers";
+
 const THEME_STORAGE_KEY = "noauth-theme";
 
 function getInitialTheme(): Theme {
@@ -39,20 +41,35 @@ function getInitialTheme(): Theme {
     : "light";
 }
 
+function getInitialSection(): ActiveSection {
+  if (typeof window === "undefined") return "setup";
+  const hash = window.location.hash.replace(/^#/, "").toLowerCase();
+  if (hash === "developers" || hash === "api") return "developers";
+  if (hash === "lookup") return "lookup";
+  return "setup";
+}
+
 export function App() {
   const [theme, setTheme] = useState<Theme>(getInitialTheme);
   const [pathname, setPathname] = useState<string>(() =>
     typeof window !== "undefined" ? window.location.pathname : "/",
   );
-  const [keypair, setKeypair] = useState<StoredKeypair | null>(null);
+  const [section, setSection] = useState<ActiveSection>(getInitialSection);
+  const [showHowItWorks, setShowHowItWorks] = useState(false);
+  const [keypair, setKeypair] = useState<StoredPQKeypair | null>(null);
   const [keyError, setKeyError] = useState<string | null>(null);
   const [unified, setUnified] = useState<UnifiedIdentity | null>(null);
   const [showCardPreview, setShowCardPreview] = useState(false);
 
   useEffect(() => {
     const onPopState = () => setPathname(window.location.pathname);
+    const onHashChange = () => setSection(getInitialSection());
     window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
+    window.addEventListener("hashchange", onHashChange);
+    return () => {
+      window.removeEventListener("popstate", onPopState);
+      window.removeEventListener("hashchange", onHashChange);
+    };
   }, []);
 
   const navigate = (to: string) => {
@@ -60,6 +77,14 @@ export function App() {
     window.history.pushState({}, "", to);
     setPathname(to);
     window.scrollTo({ top: 0 });
+  };
+
+  const openSection = (next: ActiveSection) => {
+    setSection(next);
+    if (typeof window !== "undefined") {
+      const hash = next === "setup" ? "" : `#${next}`;
+      window.history.replaceState({}, "", `/${hash}`);
+    }
   };
 
   useEffect(() => {
@@ -132,6 +157,9 @@ export function App() {
           setUnified(null);
         }}
         onUnifiedChange={setUnified}
+        onRefreshUnified={(pk) => {
+          void loadUnifiedForKey(pk);
+        }}
         onNavigateHome={() => navigate("/")}
       />
     );
@@ -139,13 +167,14 @@ export function App() {
 
   return (
     <div className="min-h-screen flex flex-col justify-between bg-white text-[#0a0a0a] dark:bg-[#0a0a0a] dark:text-neutral-100">
-      {/* Header — matches Crush */}
+      {/* Minimal Crush-style Header */}
       <header className="w-full max-w-xl mx-auto px-6 pt-8 flex items-center justify-between gap-3">
         <a
           href="/"
           onClick={(e) => {
             e.preventDefault();
             navigate("/");
+            openSection("setup");
           }}
           className="inline-flex items-center gap-2"
         >
@@ -158,20 +187,18 @@ export function App() {
         </a>
 
         <div className="flex items-center gap-1.5">
-          <a
-            href="#lookup"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-neutral-200 dark:border-neutral-800 hover:border-black dark:hover:border-white text-xs font-medium transition-colors"
-          >
-            <Search className="w-3.5 h-3.5" />
-            <span>Lookup</span>
-          </a>
-          <a
-            href="#developers"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-neutral-200 dark:border-neutral-800 hover:border-black dark:hover:border-white text-xs font-medium transition-colors"
+          <button
+            type="button"
+            onClick={() => openSection("developers")}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-medium transition-colors cursor-pointer ${
+              section === "developers"
+                ? "border-black dark:border-white text-black dark:text-white"
+                : "border-neutral-200 dark:border-neutral-800 hover:border-black dark:hover:border-white"
+            }`}
           >
             <Code2 className="w-3.5 h-3.5" />
             <span>API</span>
-          </a>
+          </button>
           <button
             type="button"
             onClick={toggleTheme}
@@ -188,148 +215,176 @@ export function App() {
         </div>
       </header>
 
-      <main className="w-full max-w-xl mx-auto px-6 py-12 space-y-12">
-        {/* Hero */}
-        <section className="space-y-5">
+      <main className="w-full max-w-xl mx-auto px-6 py-10 space-y-8">
+        {/* Crisp Hero */}
+        <section className="space-y-4">
           <p className="text-xs font-medium uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
-            Zero OAuth · Zero passwords · Zero gatekeepers
+            Post-quantum · Free forever · Zero OAuth
           </p>
           <h1 className="text-4xl sm:text-5xl font-semibold tracking-tight leading-[1.08] text-[#0a0a0a] dark:text-white">
             Put a public key in your bio. Sign in everywhere.
           </h1>
           <p className="text-base text-neutral-500 dark:text-neutral-400 leading-relaxed max-w-lg">
-            Drop one 50-character Ed25519 tag into your Instagram, X, Facebook,
-            or LinkedIn bio. Any app can verify you own your real profiles
-            without OAuth approvals, passwords, or email signups.
+            Drop one 54-character post-quantum key into your Instagram, X,
+            Facebook, or LinkedIn bio, scan the QR with your Authenticator app,
+            and sign in anywhere. Free forever for users and developers.
           </p>
-          <div className="flex flex-wrap items-center gap-3">
-            <a
-              href="#setup"
-              className="inline-flex items-center gap-2 px-6 py-3 rounded-full bg-black text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200 text-sm font-medium transition-colors"
-            >
-              <KeyRound className="w-4 h-4" />
-              <span>Set up your key</span>
-            </a>
-            <a
-              href="#developers"
-              className="inline-flex items-center gap-2 px-6 py-3 rounded-full border border-neutral-300 dark:border-neutral-700 hover:border-black dark:hover:border-white text-sm font-medium transition-colors"
-            >
-              <span>Use in your app</span>
-              <ArrowDown className="w-4 h-4" />
-            </a>
-          </div>
-        </section>
 
-        {/* How it works for users (3 ultra-crisp steps) */}
-        <section className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          {[
-            {
-              step: "01",
-              title: "Generate a key",
-              body: "Created locally in your browser using Web Crypto Ed25519. Your private key never leaves your device.",
-            },
-            {
-              step: "02",
-              title: "Drop it in your bio",
-              body: "Paste your noauth:... tag into your IG, X, Facebook, or LinkedIn bio (or a quick public post).",
-            },
-            {
-              step: "03",
-              title: "Sign in anywhere",
-              body: "Use the same key across all 4 networks. Apps like Crush verify your identity in 1 click.",
-            },
-          ].map((item) => (
-            <div
-              key={item.step}
-              className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-4 space-y-1.5"
+          <div>
+            <button
+              type="button"
+              onClick={() => setShowHowItWorks((v) => !v)}
+              className="inline-flex items-center gap-1 text-xs font-medium text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white transition-colors cursor-pointer"
             >
-              <div className="font-mono-code text-[11px] text-neutral-400 dark:text-neutral-500">
-                {item.step}
-              </div>
-              <div className="text-sm font-semibold text-neutral-900 dark:text-white">
-                {item.title}
-              </div>
-              <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                {item.body}
-              </p>
-            </div>
-          ))}
-        </section>
+              <span>How it works</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 transition-transform ${
+                  showHowItWorks ? "rotate-180" : ""
+                }`}
+              />
+            </button>
 
-        {/* Interactive User Setup (exact Crush Swipe verification UX) */}
-        <section
-          id="setup"
-          className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-5 space-y-4"
-        >
-          <div className="flex items-start justify-between gap-3">
-            <div className="space-y-1">
-              <h2 className="text-sm font-semibold text-neutral-900 dark:text-white">
-                Link your social profiles
-              </h2>
-              <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                Put the same tag in multiple profiles to bind them under one
-                public identity — just like Crush Swipe.
-              </p>
-            </div>
-            {unified && unified.profiles.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setShowCardPreview((v) => !v)}
-                className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-neutral-200 dark:border-neutral-800 hover:border-black dark:hover:border-white text-xs font-medium transition-colors cursor-pointer"
-              >
-                <Eye className="w-3.5 h-3.5" />
-                <span>{showCardPreview ? "Hide card" : "Preview card"}</span>
-              </button>
+            {showHowItWorks && (
+              <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-2.5 animate-fade-in">
+                {[
+                  {
+                    step: "01",
+                    title: "Post-quantum key",
+                    body: "Hybrid ML-DSA-65 (FIPS 204) + Ed25519 generated locally in your browser.",
+                  },
+                  {
+                    step: "02",
+                    title: "Bio + Authenticator",
+                    body: "Paste your tag in your bio and scan the QR with Google Authenticator, Apple Passwords, or 1Password.",
+                  },
+                  {
+                    step: "03",
+                    title: "Free forever API",
+                    body: "Apps like Crush verify your identity in 1 call—no OAuth apps, passwords, or paywalls.",
+                  },
+                ].map((item) => (
+                  <div
+                    key={item.step}
+                    className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-[#111111] p-3.5 space-y-1"
+                  >
+                    <div className="font-mono-code text-[11px] text-neutral-400 dark:text-neutral-500">
+                      {item.step}
+                    </div>
+                    <div className="text-xs font-semibold text-neutral-900 dark:text-white">
+                      {item.title}
+                    </div>
+                    <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                      {item.body}
+                    </p>
+                  </div>
+                ))}
+              </div>
             )}
           </div>
-
-          {keyError ? (
-            <div className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 p-3 text-xs text-rose-700 dark:text-rose-300">
-              {keyError}
-            </div>
-          ) : !keypair ? (
-            <div className="flex items-center justify-center py-10 gap-2 text-xs text-neutral-400">
-              <Loader2 className="w-4 h-4 animate-spin" />
-              <span>Generating local Ed25519 keypair…</span>
-            </div>
-          ) : (
-            <>
-              {showCardPreview && unified && unified.profiles.length > 0 && (
-                <div className="max-w-sm mx-auto pt-1 pb-2 animate-fade-in">
-                  <VerifiedIdentityCard identity={unified} />
-                </div>
-              )}
-
-              <VerifyFlow
-                keypair={keypair}
-                unified={unified}
-                onKeypairChange={(kp) => {
-                  setKeypair(kp);
-                  setUnified(null);
-                  setShowCardPreview(false);
-                }}
-                onUnifiedChange={(next) => {
-                  setUnified(next);
-                  if (next.profiles.length > 0) setShowCardPreview(true);
-                }}
-              />
-            </>
-          )}
         </section>
 
-        {/* Live Public Identity Lookup */}
-        <LookupPanel />
+        {/* Progressive Disclosure Mode Switcher — one focused workflow at a time */}
+        <div className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-neutral-100 dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800">
+          {(
+            [
+              { id: "setup", label: "My key", icon: KeyRound },
+              { id: "lookup", label: "Check someone", icon: Search },
+              { id: "developers", label: "Developers", icon: Code2 },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const active = section === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => openSection(tab.id)}
+                className={`inline-flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-medium transition-all cursor-pointer ${
+                  active
+                    ? "bg-white dark:bg-[#1a1a1a] text-black dark:text-white shadow-xs"
+                    : "text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200"
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
 
-        {/* Divider */}
-        <div className="h-px bg-neutral-200 dark:bg-neutral-800" />
+        {/* Active Panel */}
+        {section === "setup" && (
+          <section
+            id="setup"
+            className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-5 space-y-4 animate-fade-in"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1">
+                <h2 className="text-sm font-semibold text-neutral-900 dark:text-white">
+                  Set up your identity
+                </h2>
+                <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                  Link one or more profiles under your post-quantum key, then
+                  pair an Authenticator app to sign in from any device.
+                </p>
+              </div>
+              {unified && unified.profiles.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowCardPreview((v) => !v)}
+                  className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-neutral-200 dark:border-neutral-800 hover:border-black dark:hover:border-white text-xs font-medium transition-colors cursor-pointer"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>{showCardPreview ? "Hide card" : "Preview"}</span>
+                </button>
+              )}
+            </div>
 
-        {/* Developer Documentation + Email-gated Instant API Key */}
-        <DeveloperSection />
+            {keyError ? (
+              <div className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 p-3 text-xs text-rose-700 dark:text-rose-300">
+                {keyError}
+              </div>
+            ) : !keypair ? (
+              <div className="flex items-center justify-center py-10 gap-2 text-xs text-neutral-400">
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>Generating post-quantum keypair…</span>
+              </div>
+            ) : (
+              <>
+                {showCardPreview && unified && unified.profiles.length > 0 && (
+                  <div className="max-w-sm mx-auto pt-1 pb-2 animate-fade-in">
+                    <VerifiedIdentityCard identity={unified} />
+                  </div>
+                )}
+
+                <VerifyFlow
+                  keypair={keypair}
+                  unified={unified}
+                  onKeypairChange={(kp) => {
+                    setKeypair(kp);
+                    setUnified(null);
+                    setShowCardPreview(false);
+                  }}
+                  onUnifiedChange={(next) => {
+                    setUnified(next);
+                  }}
+                  onRefreshUnified={(pk) => {
+                    void loadUnifiedForKey(pk);
+                  }}
+                />
+              </>
+            )}
+          </section>
+        )}
+
+        {section === "lookup" && <LookupPanel />}
+
+        {section === "developers" && <DeveloperSection />}
       </main>
 
       <footer className="w-full max-w-xl mx-auto px-6 pb-8 text-xs text-neutral-400 dark:text-neutral-500 flex items-center justify-between gap-4 flex-wrap">
         <span>
-          noauth.uriv.me · Built for{" "}
+          noauth.uriv.me · Free forever · Built for{" "}
           <a
             href="https://crush.uriv.me"
             target="_blank"
@@ -338,9 +393,9 @@ export function App() {
           >
             Crush
           </a>{" "}
-          &amp; the open web · Ed25519 in your bio
+          &amp; the open web
         </span>
-        <span className="font-mono-code text-[11px]">noauth:ed25519</span>
+        <span className="font-mono-code text-[11px]">ML-DSA-65 + Ed25519</span>
       </footer>
     </div>
   );
