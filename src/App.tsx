@@ -167,7 +167,7 @@ export function App() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col justify-between bg-white text-[#0a0a0a] dark:bg-[#0a0a0a] dark:text-neutral-100">
+    <div className="min-h-screen flex flex-col bg-white text-[#0a0a0a] dark:bg-[#0a0a0a] dark:text-neutral-100">
       {/* Minimal Crush-style Header */}
       <header className="w-full max-w-xl mx-auto px-6 pt-8 flex items-center justify-between gap-3">
         <a
@@ -227,7 +227,7 @@ export function App() {
         </div>
       </header>
 
-      <main className="w-full max-w-xl mx-auto px-6 py-10 space-y-8">
+      <main className="w-full max-w-xl mx-auto flex-1 px-6 py-10 space-y-8">
         {/* Crisp Hero */}
         <section className="space-y-4">
           <p className="text-xs font-medium uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
