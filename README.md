@@ -13,6 +13,12 @@ NoAuth turns your existing **Instagram, X/Twitter, Facebook, or LinkedIn** bio (
 - **Drop-in `/auth` sign-in:** Redirect or open a popup to `https://noauth.uriv.me/auth` with a challenge and verify the returned signature + social identity in one API call.
 - **Auth only — zero profile data:** NoAuth returns only cryptographic authentication status (`authenticated`, `publicKey`, `algorithm`, `postQuantum`, and verified `(platform, handle)` bindings). It never stores or exposes scraped bios, names, photos, or posts.
 
+## Use cases
+
+- **Prevent abuse of freemium services:** Give users a free tier or free quota without getting abused by fake and disposable emails. Tying accounts to real social profiles (Instagram, X/Twitter, Facebook, or LinkedIn) makes farming free quotas far harder than spinning up throwaway email addresses—without requiring credit cards or phone numbers.
+- **Verify social handles without OAuth gatekeepers:** Let users prove they own an Instagram, X/Twitter, Facebook, or LinkedIn profile (for apps like [Crush](https://crush.uriv.me), creator tools, or peer-to-peer networks) without applying for OAuth apps, paying for API tiers, or relying on centralized login providers.
+- **Portable, passwordless sign-in:** Users link one or more social handles under a single post-quantum key and sign in anywhere with one click or their Authenticator app—no passwords, vendor lock-in, or stored profile data.
+
 ## API
 
 Get an instant free API key at [https://noauth.uriv.me/#developers](https://noauth.uriv.me/#developers) or via `POST /api/developers/register` (email only, used for API change notices):

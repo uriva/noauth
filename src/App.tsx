@@ -56,7 +56,7 @@ export function App() {
     typeof window !== "undefined" ? window.location.pathname : "/",
   );
   const [section, setSection] = useState<ActiveSection>(getInitialSection);
-  const [showHowItWorks, setShowHowItWorks] = useState(false);
+  const [openInfo, setOpenInfo] = useState<"how" | "use-cases" | null>(null);
   const [keypair, setKeypair] = useState<StoredPQKeypair | null>(null);
   const [keyError, setKeyError] = useState<string | null>(null);
   const [unified, setUnified] = useState<UnifiedIdentity | null>(null);
@@ -252,20 +252,47 @@ export function App() {
           </p>
 
           <div>
-            <button
-              type="button"
-              onClick={() => setShowHowItWorks((v) => !v)}
-              className="inline-flex items-center gap-1 text-xs font-medium text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white transition-colors cursor-pointer"
-            >
-              <span>How it works</span>
-              <ChevronDown
-                className={`w-3.5 h-3.5 transition-transform ${
-                  showHowItWorks ? "rotate-180" : ""
+            <div className="flex items-center gap-4">
+              <button
+                type="button"
+                onClick={() =>
+                  setOpenInfo((v) => (v === "how" ? null : "how"))
+                }
+                className={`inline-flex items-center gap-1 text-xs font-medium transition-colors cursor-pointer ${
+                  openInfo === "how"
+                    ? "text-black dark:text-white"
+                    : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
                 }`}
-              />
-            </button>
+              >
+                <span>How it works</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform ${
+                    openInfo === "how" ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
 
-            {showHowItWorks && (
+              <button
+                type="button"
+                onClick={() =>
+                  setOpenInfo((v) => (v === "use-cases" ? null : "use-cases"))
+                }
+                className={`inline-flex items-center gap-1 text-xs font-medium transition-colors cursor-pointer ${
+                  openInfo === "use-cases"
+                    ? "text-black dark:text-white"
+                    : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
+                }`}
+              >
+                <span>Use cases</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform ${
+                    openInfo === "use-cases" ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+            </div>
+
+            {openInfo === "how" && (
               <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-2.5 animate-fade-in">
                 {[
                   {
@@ -282,6 +309,43 @@ export function App() {
                     step: "03",
                     title: "Free forever API",
                     body: "Apps like Crush verify your identity in 1 call—no OAuth apps, passwords, or paywalls.",
+                  },
+                ].map((item) => (
+                  <div
+                    key={item.step}
+                    className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-[#111111] p-3.5 space-y-1"
+                  >
+                    <div className="font-mono-code text-[11px] text-neutral-400 dark:text-neutral-500">
+                      {item.step}
+                    </div>
+                    <div className="text-xs font-semibold text-neutral-900 dark:text-white">
+                      {item.title}
+                    </div>
+                    <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                      {item.body}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {openInfo === "use-cases" && (
+              <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-2.5 animate-fade-in">
+                {[
+                  {
+                    step: "01",
+                    title: "Stop freemium abuse",
+                    body: "Give users free quota without getting abused by fake or disposable emails. Tying sign-in to real social accounts stops throwaway farming without requiring credit cards.",
+                  },
+                  {
+                    step: "02",
+                    title: "Social verification",
+                    body: "Let users prove they own an Instagram, X, Facebook, or LinkedIn handle without OAuth apps, API approvals, or platform lock-in.",
+                  },
+                  {
+                    step: "03",
+                    title: "Portable sign-in",
+                    body: "One post-quantum key works across apps with an Authenticator QR backup—no passwords, paywalls, or stored profile data.",
                   },
                 ].map((item) => (
                   <div
