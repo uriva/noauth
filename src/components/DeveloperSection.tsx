@@ -151,11 +151,11 @@ export function DeveloperSection() {
     window.open(url, "noauth-popup", "width=460,height=720");
   };
 
-  const lookupSnippet = `# 1. Resolve someone's post-quantum public key + profile from IG / X / FB / LinkedIn
+  const lookupSnippet = `# 1. Check whether an IG / X / FB / LinkedIn handle is authenticated (returns auth proof only)
 curl "${origin}/api/identity/twitter/uriv" \\
   -H "X-API-Key: ${displayKey}"
 
-# 2. Fetch ALL linked social profiles sharing the same public key
+# 2. Fetch all authenticated social handles bound to the same public key
 curl "${origin}/api/key/<43-char-publicKey>" \\
   -H "X-API-Key: ${displayKey}"`;
 
@@ -342,11 +342,11 @@ const { verified, postQuantum, algorithm, publicKey, unified } = await res.json(
         {activeTab === "lookup" && (
           <div className="space-y-3">
             <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-              Look up any Instagram, X, Facebook, or LinkedIn handle to get
-              their post-quantum public key, clean profile metadata, and every
-              other social profile bound to that key. Add{" "}
-              <span className="font-mono-code">?refresh=1</span> for a live bio
-              check.
+              Check whether an Instagram, X, Facebook, or LinkedIn handle is
+              authenticated and get its post-quantum public key plus every
+              linked handle. Auth proof only — no scraped bios, names, or
+              photos. Add <span className="font-mono-code">?refresh=1</span> for
+              a live bio check.
             </p>
             <CodeBlock label="bash · curl" code={lookupSnippet} />
           </div>

@@ -283,48 +283,10 @@ const bytesToBase64 = (bytes: Uint8Array): string => {
 };
 
 export const downloadProfileAvatarDataUrl = async (
-  imageUrl: string | null | undefined,
-  platform: Platform,
-  fetcher: typeof fetch = fetch,
-): Promise<string | null> => {
-  if (!imageUrl || !isAllowedAvatarHost(imageUrl, platform)) return null;
-
-  try {
-    const res = await fetcher(imageUrl, {
-      method: "GET",
-      headers: {
-        "User-Agent": CRAWLER_USER_AGENTS[0],
-        Accept: "image/jpeg,image/png,image/webp,image/*;q=0.8",
-      },
-    });
-    if (!res.ok) return null;
-
-    const rawMime = (res.headers.get("content-type") ?? "image/jpeg")
-      .split(";")[0]
-      .trim()
-      .toLowerCase();
-
-    if (
-      rawMime !== "image/jpeg" &&
-      rawMime !== "image/jpg" &&
-      rawMime !== "image/png" &&
-      rawMime !== "image/webp" &&
-      rawMime !== "image/gif"
-    ) {
-      return null;
-    }
-
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    if (bytes.byteLength === 0 || bytes.byteLength > MAX_AVATAR_BYTES) {
-      return null;
-    }
-
-    const mime = rawMime === "image/jpg" ? "image/jpeg" : rawMime;
-    return `data:${mime};base64,${bytesToBase64(bytes)}`;
-  } catch {
-    return null;
-  }
-};
+  _imageUrl: string | null | undefined,
+  _platform: Platform,
+  _fetcher: typeof fetch = fetch,
+): Promise<string | null> => null;
 
 export const upgradeTwitterAvatarUrl = (
   url: string | null | undefined,

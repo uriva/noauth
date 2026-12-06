@@ -19,22 +19,20 @@ import {
 interface LookupResponse {
   ok: boolean;
   found?: boolean;
+  authenticated?: boolean;
   platform?: Platform;
   handle?: string;
   display?: string;
   url?: string;
   publicKey?: string | null;
+  algorithm?: "ml-dsa-65+ed25519" | "ed25519";
+  postQuantum?: boolean;
   bioTag?: string;
   source?: "bio" | "post";
   verifiedAt?: number;
   cached?: boolean;
   reason?: string;
   error?: string;
-  profile?: {
-    displayName: string | null;
-    bio: string | null;
-    avatarUrl: string | null;
-  };
   linkedProfiles?: PublicLinkedProfile[];
 }
 
@@ -164,24 +162,29 @@ export function LookupPanel() {
             <>
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  {result.profile?.avatarUrl && (
-                    <img
-                      src={result.profile.avatarUrl}
-                      alt={result.profile.displayName || result.handle || ""}
-                      className="w-9 h-9 rounded-full object-cover border border-neutral-200 dark:border-neutral-700 shrink-0"
+                  <div className="w-8 h-8 rounded-full bg-white dark:bg-[#1c1c1c] border border-neutral-200 dark:border-neutral-700 flex items-center justify-center shrink-0">
+                    <PlatformIcon
+                      platform={result.platform ?? platform}
+                      className="w-4 h-4 text-neutral-800 dark:text-neutral-200"
                     />
-                  )}
+                  </div>
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
                       <span className="text-sm font-semibold text-neutral-900 dark:text-white truncate">
-                        {result.profile?.displayName || result.display}
+                        {result.display}
                       </span>
                       <BadgeCheck className="w-4 h-4 text-sky-500 shrink-0" />
                     </div>
-                    <div className="text-xs text-neutral-500 dark:text-neutral-400 flex items-center gap-1.5">
-                      <span>{result.display}</span>
-                      <span>·</span>
-                      <span>verified via {result.source}</span>
+                    <div className="text-xs text-neutral-500 dark:text-neutral-400 flex items-center gap-1.5 flex-wrap">
+                      <span>Authenticated via {result.source}</span>
+                      {result.postQuantum && (
+                        <>
+                          <span>·</span>
+                          <span className="font-mono-code text-[11px]">
+                            ML-DSA-65 + Ed25519
+                          </span>
+                        </>
+                      )}
                       {result.cached && <span>(cached)</span>}
                     </div>
                   </div>

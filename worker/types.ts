@@ -18,16 +18,6 @@ export interface ProfileHighlight {
   createdAt?: string;
 }
 
-export interface ProfileBioItem {
-  platform: Platform;
-  text: string;
-}
-
-export interface ProfilePhotoSlide {
-  url: string;
-  platform: Platform;
-}
-
 export interface IdentityRow {
   platform: Platform;
   handle: string;
@@ -36,11 +26,6 @@ export interface IdentityRow {
   full_public_key: string | null;
   source: VerificationSource;
   source_ref: string | null;
-  display_name: string | null;
-  bio: string | null;
-  avatar_url: string | null;
-  avatar_data: string | null;
-  highlights_json: string | null;
   verified_at: number;
   last_checked_at: number;
 }
@@ -78,15 +63,12 @@ export interface PublicLinkedProfile {
   source: VerificationSource;
   verifiedAt: number;
   lastCheckedAt: number;
-  displayName: string | null;
-  bio: string | null;
-  avatarUrl: string | null;
-  highlights: ProfileHighlight[];
 }
 
 export interface PublicIdentityResponse {
   ok: true;
   found: true;
+  authenticated: true;
   platform: Platform;
   handle: string;
   display: string;
@@ -100,30 +82,19 @@ export interface PublicIdentityResponse {
   verifiedAt: number;
   checkedAt: number;
   cached: boolean;
-  profile: {
-    displayName: string | null;
-    bio: string | null;
-    avatarUrl: string | null;
-    highlights: ProfileHighlight[];
-  };
   linkedProfiles: PublicLinkedProfile[];
 }
 
 export interface UnifiedKeyIdentityResponse {
   ok: true;
   found: boolean;
+  authenticated: boolean;
   publicKey: string;
   fullPublicKey: string | null;
   algorithm: KeyAlgorithm;
   postQuantum: boolean;
   bioTag: string;
   hasAuthenticator: boolean;
-  displayName: string | null;
-  bio: string | null;
-  bios: ProfileBioItem[];
-  avatarUrl: string | null;
-  photos: ProfilePhotoSlide[];
-  highlights: ProfileHighlight[];
   primaryPlatform: Platform | null;
   profiles: PublicLinkedProfile[];
 }

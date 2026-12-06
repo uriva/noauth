@@ -44,15 +44,6 @@ function createMockD1(): D1Database {
       }
       if (
         normalized.startsWith(
-          "SELECT avatar_data FROM identities WHERE platform = ? AND handle = ?",
-        )
-      ) {
-        const [platform, handle] = args as [string, string];
-        const row = identities.get(`${platform}:${handle}`);
-        return (row ? { avatar_data: row.avatar_data } : null) as T;
-      }
-      if (
-        normalized.startsWith(
           "SELECT * FROM authenticator_vaults WHERE public_key = ?",
         )
       ) {
@@ -127,11 +118,6 @@ function createMockD1(): D1Database {
           fullPublicKey,
           source,
           sourceRef,
-          displayName,
-          bio,
-          avatarUrl,
-          avatarData,
-          highlightsJson,
           verifiedAt,
           lastCheckedAt,
         ] = args as [
@@ -141,11 +127,6 @@ function createMockD1(): D1Database {
           IdentityRow["algorithm"],
           string | null,
           IdentityRow["source"],
-          string | null,
-          string | null,
-          string | null,
-          string | null,
-          string | null,
           string | null,
           number,
           number,
@@ -160,11 +141,6 @@ function createMockD1(): D1Database {
           full_public_key: fullPublicKey ?? prev?.full_public_key ?? null,
           source,
           source_ref: sourceRef ?? prev?.source_ref ?? null,
-          display_name: displayName ?? prev?.display_name ?? null,
-          bio: bio ?? prev?.bio ?? null,
-          avatar_url: avatarUrl ?? prev?.avatar_url ?? null,
-          avatar_data: avatarData ?? prev?.avatar_data ?? null,
-          highlights_json: highlightsJson ?? prev?.highlights_json ?? null,
           verified_at:
             prev && prev.public_key === publicKey ? prev.verified_at : verifiedAt,
           last_checked_at: lastCheckedAt,
@@ -390,11 +366,21 @@ describe("NoAuth Post-Quantum Worker API & Authenticator Vault", () => {
     expect(twVerify.status).toBe(200);
     const twData = (await twVerify.json()) as {
       ok: boolean;
-      identity: { postQuantum: boolean; algorithm: string; profile: { bio: string } };
+      identity: Record<string, unknown>;
+      unified: Record<string, unknown>;
     };
+    expect(twData.identity.authenticated).toBe(true);
     expect(twData.identity.postQuantum).toBe(true);
     expect(twData.identity.algorithm).toBe("ml-dsa-65+ed25519");
-    expect(twData.identity.profile.bio).toBe("Quantum engineer");
+    // Strictly auth only — zero profile data exposed
+    expect("profile" in twData.identity).toBe(false);
+    expect("displayName" in twData.identity).toBe(false);
+    expect("bio" in twData.identity).toBe(false);
+    expect("avatarUrl" in twData.identity).toBe(false);
+    expect("displayName" in twData.unified).toBe(false);
+    expect("bio" in twData.unified).toBe(false);
+    expect("avatarUrl" in twData.unified).toBe(false);
+    expect("highlights" in twData.unified).toBe(false);
 
     const igVerify = await app.request(
       "https://noauth.uriv.me/api/web/verify-profile",
@@ -521,7 +507,11 @@ describe("NoAuth Post-Quantum Worker API & Authenticator Vault", () => {
       { headers: { "X-API-Key": apiKey } },
       env,
     );
-    const refreshed = (await refreshRes.json()) as { found: boolean };
+    const refreshed = (await refreshRes.json()) as {
+      found: boolean;
+      authenticated: boolean;
+    };
     expect(refreshed.found).toBe(false);
+    expect(refreshed.authenticated).toBe(false);
   });
 });

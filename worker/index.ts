@@ -5,7 +5,6 @@ import {
   authenticateApiKey,
   buildUnifiedKeyResponse,
   enrollAuthenticatorVault,
-  getAvatarBytes,
   loadRowsByPublicKey,
   loadVaultByPublicKey,
   registerDeveloperApiKey,
@@ -545,28 +544,6 @@ export const createApp = (options?: { fetcher?: typeof fetch }) => {
     });
     if (!result.ok) return c.json(result, 400);
     return c.json(result);
-  });
-
-  // Public cached avatar proxy (so <img src="..."> works cleanly in Crush & other apps)
-  app.get("/api/avatar/:platform/:handle", async (c) => {
-    const platform = parsePlatform(c.req.param("platform") ?? "");
-    const rawHandle = c.req.param("handle") ?? "";
-    if (!platform || !rawHandle) {
-      return c.notFound();
-    }
-
-    const avatar = await getAvatarBytes(c.env.DB, platform, rawHandle);
-    if (!avatar) {
-      return c.notFound();
-    }
-
-    return new Response(avatar.bytes, {
-      status: 200,
-      headers: {
-        "Content-Type": avatar.contentType,
-        "Cache-Control": "public, max-age=3600",
-      },
-    });
   });
 
   app.all("/api/*", (c) => c.json({ ok: false, error: "Not found" }, 404));

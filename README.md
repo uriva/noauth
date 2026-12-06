@@ -11,7 +11,7 @@ NoAuth turns your existing **Instagram, X/Twitter, Facebook, or LinkedIn** bio (
 - **Post-quantum hybrid cryptography (`ML-DSA-65` + `Ed25519`):** Generates a hybrid NIST FIPS 204 ML-DSA-65 + Ed25519 keypair locally in the browser and binds it via a compact 54-character bio tag (`noauth:pq1:<43-char-sha256>`). Both signatures must verify.
 - **Authenticator app QR pairing (RFC 6238 TOTP):** Scan a standard QR code with Google Authenticator, Apple Passwords, 1Password, Authy, or Bitwarden to unlock your encrypted post-quantum key backup on any phone or browser (`AES-256-GCM` + `HKDF-SHA-256`, replay-protected, 5-attempt lockout).
 - **Drop-in `/auth` sign-in:** Redirect or open a popup to `https://noauth.uriv.me/auth` with a challenge and verify the returned signature + social identity in one API call.
-- **Unified identity graph:** Put the same bio tag across Instagram, X, Facebook, and LinkedIn to link them under one cryptographic identity. Removing the tag revokes it.
+- **Auth only — zero profile data:** NoAuth returns only cryptographic authentication status (`authenticated`, `publicKey`, `algorithm`, `postQuantum`, and verified `(platform, handle)` bindings). It never stores or exposes scraped bios, names, photos, or posts.
 
 ## API
 

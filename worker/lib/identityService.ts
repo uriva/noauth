@@ -5,16 +5,11 @@ import {
   isValidEd25519PublicKey,
   normalizePublicKeyInput,
   sha256Hex,
-  stripNoAuthTagFromBio,
   textContainsPublicKey,
   verifyFullPublicKeyMatchesKeyId,
   verifyNoAuthSignature,
 } from "./crypto";
-import {
-  downloadProfileAvatarDataUrl,
-  fetchPublicProfileMeta,
-  fetchSocialPost,
-} from "./socialFetcher";
+import { fetchPublicProfileMeta, fetchSocialPost } from "./socialFetcher";
 import {
   base32Decode,
   decryptVaultSecret,
@@ -33,9 +28,6 @@ import type {
   IdentityRow,
   KeyAlgorithm,
   Platform,
-  ProfileBioItem,
-  ProfileHighlight,
-  ProfilePhotoSlide,
   PublicIdentityResponse,
   PublicLinkedProfile,
   UnifiedKeyIdentityResponse,
@@ -47,85 +39,10 @@ const SIGNED_ACTION_MAX_SKEW_MS = 5 * 60 * 1000; // 5 minutes
 const TOTP_MAX_FAILED_ATTEMPTS = 5;
 const TOTP_LOCKOUT_MS = 15 * 60 * 1000; // 15 minutes
 
-const NAME_PLATFORM_PRIORITY: Platform[] = [
-  "linkedin",
-  "facebook",
-  "twitter",
-  "instagram",
-];
-
-const PHOTO_PLATFORM_PRIORITY: Platform[] = [
-  "instagram",
-  "facebook",
-  "linkedin",
-  "twitter",
-];
-
-const BIO_PLATFORM_PRIORITY: Platform[] = [
-  "instagram",
-  "twitter",
-  "facebook",
-  "linkedin",
-];
-
-const HIGHLIGHT_PLATFORM_PRIORITY: Platform[] = [
-  "twitter",
-  "linkedin",
-  "instagram",
-  "facebook",
-];
-
-const parseHighlightsJson = (raw: string | null | undefined): ProfileHighlight[] => {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter(
-        (item): item is ProfileHighlight =>
-          Boolean(item) &&
-          typeof item === "object" &&
-          typeof (item as ProfileHighlight).text === "string" &&
-          (item as ProfileHighlight).text.trim().length > 0,
-      )
-      .slice(0, 4);
-  } catch {
-    return [];
-  }
-};
-
-const normalizeComparableText = (value: string): string =>
-  value
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .trim();
-
-const prettyNameFromHandle = (handle: string): string => {
-  const stripped = handle.replace(/^id:/i, "");
-  const parts = stripped
-    .split(/[._-]+/)
-    .filter((p) => p.length > 0 && !/^\d+$/.test(p));
-  if (parts.length === 0) return handle;
-  return parts
-    .slice(0, 3)
-    .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
-    .join(" ");
-};
-
-const buildAvatarProxyUrl = (
-  origin: string,
-  platform: Platform,
-  handle: string,
-): string =>
-  `${origin}/api/avatar/${encodeURIComponent(platform)}/${encodeURIComponent(handle)}`;
-
 const normalizeAlgorithm = (raw: string | null | undefined): KeyAlgorithm =>
   raw === "ed25519" ? "ed25519" : "ml-dsa-65+ed25519";
 
-const rowToPublicLinkedProfile = (
-  row: IdentityRow,
-  origin: string,
-): PublicLinkedProfile => ({
+const rowToPublicLinkedProfile = (row: IdentityRow): PublicLinkedProfile => ({
   platform: row.platform,
   handle: row.handle,
   display: formatHandleDisplay(row.platform, row.handle),
@@ -133,139 +50,7 @@ const rowToPublicLinkedProfile = (
   source: row.source,
   verifiedAt: row.verified_at,
   lastCheckedAt: row.last_checked_at,
-  displayName: row.display_name,
-  bio: row.bio,
-  avatarUrl: row.avatar_data
-    ? buildAvatarProxyUrl(origin, row.platform, row.handle)
-    : row.avatar_url,
-  highlights: parseHighlightsJson(row.highlights_json),
 });
-
-const pickBestDisplayName = (rows: IdentityRow[]): string | null => {
-  const handles = new Set(rows.map((r) => r.handle.toLowerCase()));
-  let best: string | null = null;
-  let bestScore = -Infinity;
-
-  for (const row of rows) {
-    const candidate = row.display_name?.trim();
-    if (!candidate) continue;
-    const words = candidate.split(/\s+/).filter(Boolean);
-    let score =
-      words.length >= 2 && words.length <= 4 ? 50 : words.length === 1 ? 20 : 10;
-    if (handles.has(candidate.toLowerCase().replace(/^@/, ""))) score -= 25;
-    if (candidate.length >= 3 && candidate.length <= 40) score += 10;
-    const prioIdx = NAME_PLATFORM_PRIORITY.indexOf(row.platform);
-    if (prioIdx >= 0) score += (NAME_PLATFORM_PRIORITY.length - prioIdx) * 2;
-    if (score > bestScore) {
-      bestScore = score;
-      best = candidate;
-    }
-  }
-
-  if (best) return best;
-  if (rows.length > 0) return prettyNameFromHandle(rows[0].handle);
-  return null;
-};
-
-const joinPlatformBios = (
-  rows: IdentityRow[],
-): { bios: ProfileBioItem[]; joinedBio: string | null } => {
-  const byPlatform = new Map<Platform, IdentityRow>();
-  for (const r of rows) {
-    if (!byPlatform.has(r.platform)) byPlatform.set(r.platform, r);
-  }
-
-  const ordered: ProfileBioItem[] = [];
-  for (const platform of BIO_PLATFORM_PRIORITY) {
-    const row = byPlatform.get(platform);
-    const cleaned = row?.bio?.replace(/\s+/g, " ").trim();
-    if (cleaned) ordered.push({ platform, text: cleaned });
-  }
-
-  const deduped: ProfileBioItem[] = [];
-  for (const item of ordered) {
-    const norm = normalizeComparableText(item.text);
-    if (!norm) continue;
-    const idx = deduped.findIndex((prev) => {
-      const prevNorm = normalizeComparableText(prev.text);
-      return (
-        prevNorm === norm || prevNorm.includes(norm) || norm.includes(prevNorm)
-      );
-    });
-    if (idx === -1) {
-      deduped.push(item);
-    } else if (norm.length > normalizeComparableText(deduped[idx].text).length) {
-      deduped[idx] = item;
-    }
-  }
-
-  if (deduped.length === 0) return { bios: [], joinedBio: null };
-  const joined = deduped.map((b) => b.text).join(" · ");
-  return {
-    bios: deduped,
-    joinedBio: joined.length > 320 ? `${joined.slice(0, 317)}…` : joined,
-  };
-};
-
-const avatarFingerprint = (dataUrl: string): string => {
-  const len = dataUrl.length;
-  return `${len}:${dataUrl.slice(0, 96)}:${dataUrl.slice(Math.max(0, len - 96))}`;
-};
-
-const joinPlatformPhotos = (
-  rows: IdentityRow[],
-  origin: string,
-): ProfilePhotoSlide[] => {
-  const byPlatform = new Map<Platform, IdentityRow>();
-  for (const r of rows) {
-    if (!byPlatform.has(r.platform)) byPlatform.set(r.platform, r);
-  }
-
-  const slides: ProfilePhotoSlide[] = [];
-  const seen = new Set<string>();
-
-  for (const platform of PHOTO_PLATFORM_PRIORITY) {
-    const row = byPlatform.get(platform);
-    if (!row) continue;
-    if (row.avatar_data) {
-      const fp = avatarFingerprint(row.avatar_data);
-      if (seen.has(fp)) continue;
-      seen.add(fp);
-      slides.push({
-        url: buildAvatarProxyUrl(origin, row.platform, row.handle),
-        platform,
-      });
-    } else if (row.avatar_url && !seen.has(row.avatar_url)) {
-      seen.add(row.avatar_url);
-      slides.push({ url: row.avatar_url, platform });
-    }
-  }
-
-  return slides;
-};
-
-const joinPlatformHighlights = (rows: IdentityRow[]): ProfileHighlight[] => {
-  const byPlatform = new Map<Platform, IdentityRow>();
-  for (const r of rows) {
-    if (!byPlatform.has(r.platform)) byPlatform.set(r.platform, r);
-  }
-
-  const merged: ProfileHighlight[] = [];
-  const seen = new Set<string>();
-
-  for (const platform of HIGHLIGHT_PLATFORM_PRIORITY) {
-    const row = byPlatform.get(platform);
-    const items = parseHighlightsJson(row?.highlights_json);
-    for (const item of items) {
-      const norm = normalizeComparableText(item.text);
-      if (!norm || seen.has(norm)) continue;
-      seen.add(norm);
-      merged.push({ ...item, platform: item.platform ?? platform });
-      if (merged.length >= 4) return merged;
-    }
-  }
-  return merged;
-};
 
 const upsertIdentityRow = async (
   db: D1Database,
@@ -277,19 +62,10 @@ const upsertIdentityRow = async (
     fullPublicKey: string | null;
     source: VerificationSource;
     sourceRef: string | null;
-    displayName: string | null;
-    bio: string | null;
-    avatarUrl: string | null;
-    avatarData: string | null;
-    highlights: ProfileHighlight[];
     now?: number;
   },
 ): Promise<IdentityRow> => {
   const now = params.now ?? Date.now();
-  const highlightsJson =
-    params.highlights.length > 0
-      ? JSON.stringify(params.highlights.slice(0, 4))
-      : null;
 
   await db
     .prepare(
@@ -297,18 +73,18 @@ const upsertIdentityRow = async (
          platform, handle, public_key, algorithm, full_public_key, source, source_ref,
          display_name, bio, avatar_url, avatar_data, highlights_json,
          verified_at, last_checked_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?)
        ON CONFLICT(platform, handle) DO UPDATE SET
          public_key = excluded.public_key,
          algorithm = excluded.algorithm,
          full_public_key = COALESCE(excluded.full_public_key, identities.full_public_key),
          source = excluded.source,
          source_ref = COALESCE(excluded.source_ref, identities.source_ref),
-         display_name = COALESCE(excluded.display_name, identities.display_name),
-         bio = COALESCE(excluded.bio, identities.bio),
-         avatar_url = COALESCE(excluded.avatar_url, identities.avatar_url),
-         avatar_data = COALESCE(excluded.avatar_data, identities.avatar_data),
-         highlights_json = COALESCE(excluded.highlights_json, identities.highlights_json),
+         display_name = NULL,
+         bio = NULL,
+         avatar_url = NULL,
+         avatar_data = NULL,
+         highlights_json = NULL,
          verified_at = CASE
            WHEN identities.public_key != excluded.public_key THEN excluded.verified_at
            ELSE identities.verified_at
@@ -323,11 +99,6 @@ const upsertIdentityRow = async (
       params.fullPublicKey,
       params.source,
       params.sourceRef,
-      params.displayName,
-      params.bio,
-      params.avatarUrl,
-      params.avatarData,
-      highlightsJson,
       now,
       now,
     )
@@ -347,11 +118,6 @@ const upsertIdentityRow = async (
       full_public_key: params.fullPublicKey,
       source: params.source,
       source_ref: params.sourceRef,
-      display_name: params.displayName,
-      bio: params.bio,
-      avatar_url: params.avatarUrl,
-      avatar_data: params.avatarData,
-      highlights_json: highlightsJson,
       verified_at: now,
       last_checked_at: now,
     }
@@ -383,13 +149,10 @@ export const loadVaultByPublicKey = async (
 export const buildUnifiedKeyResponse = (
   publicKey: string,
   rows: IdentityRow[],
-  origin: string,
+  _origin?: string,
   vault?: AuthenticatorVaultRow | null,
 ): UnifiedKeyIdentityResponse => {
-  const profiles = rows.map((r) => rowToPublicLinkedProfile(r, origin));
-  const { bios, joinedBio } = joinPlatformBios(rows);
-  const photos = joinPlatformPhotos(rows, origin);
-  const highlights = joinPlatformHighlights(rows);
+  const profiles = rows.map(rowToPublicLinkedProfile);
   const primaryPlatform = rows[0]?.platform ?? null;
 
   const fullPublicKey =
@@ -406,18 +169,13 @@ export const buildUnifiedKeyResponse = (
   return {
     ok: true,
     found: rows.length > 0,
+    authenticated: rows.length > 0,
     publicKey,
     fullPublicKey,
     algorithm,
     postQuantum: algorithm === "ml-dsa-65+ed25519",
     bioTag: formatBioTag(publicKey, algorithm),
     hasAuthenticator: Boolean(vault),
-    displayName: pickBestDisplayName(rows),
-    bio: joinedBio,
-    bios,
-    avatarUrl: photos[0]?.url ?? null,
-    photos,
-    highlights,
     primaryPlatform,
     profiles,
   };
@@ -608,30 +366,6 @@ export const verifyAndIndexProfile = async (
       };
     }
 
-    const meta = await fetchPublicProfileMeta(
-      params.platform,
-      post.authorHandle,
-      fetcher,
-      {
-        authorName: post.authorName,
-        authorAvatarUrl: post.authorAvatarUrl,
-        scrapeCreatorsApiKey: params.scrapeCreatorsApiKey,
-      },
-    );
-
-    const avatarData =
-      meta.avatarDataUrl ??
-      (await downloadProfileAvatarDataUrl(
-        post.authorAvatarUrl,
-        params.platform,
-        fetcher,
-      ));
-
-    const highlights = [...meta.highlights];
-    if (post.postHighlight) {
-      highlights.unshift(post.postHighlight);
-    }
-
     const row = await upsertIdentityRow(db, {
       platform: params.platform,
       handle: post.authorHandle,
@@ -640,19 +374,12 @@ export const verifyAndIndexProfile = async (
       fullPublicKey: validatedFullPublicKey,
       source: "post",
       sourceRef: post.postRef,
-      displayName: meta.displayName ?? post.authorName,
-      bio: stripNoAuthTagFromBio(meta.bio),
-      avatarUrl: meta.avatarUrl ?? post.authorAvatarUrl,
-      avatarData,
-      highlights,
       now,
     });
 
     const allRows = await loadRowsByPublicKey(db, normalizedKey);
     const vault = await loadVaultByPublicKey(db, normalizedKey);
-    const linkedProfiles = allRows.map((r) =>
-      rowToPublicLinkedProfile(r, params.origin),
-    );
+    const linkedProfiles = allRows.map(rowToPublicLinkedProfile);
     const unified = buildUnifiedKeyResponse(
       normalizedKey,
       allRows,
@@ -665,6 +392,7 @@ export const verifyAndIndexProfile = async (
       identity: {
         ok: true,
         found: true,
+        authenticated: true,
         platform: row.platform,
         handle: row.handle,
         display: formatHandleDisplay(row.platform, row.handle),
@@ -678,14 +406,6 @@ export const verifyAndIndexProfile = async (
         verifiedAt: row.verified_at,
         checkedAt: row.last_checked_at,
         cached: false,
-        profile: {
-          displayName: row.display_name,
-          bio: row.bio,
-          avatarUrl: row.avatar_data
-            ? buildAvatarProxyUrl(params.origin, row.platform, row.handle)
-            : row.avatar_url,
-          highlights: parseHighlightsJson(row.highlights_json),
-        },
         linkedProfiles,
       },
       unified,
@@ -748,19 +468,12 @@ export const verifyAndIndexProfile = async (
     fullPublicKey: validatedFullPublicKey,
     source: "bio",
     sourceRef: handleCheck.url,
-    displayName: meta.displayName,
-    bio: stripNoAuthTagFromBio(meta.bio),
-    avatarUrl: meta.avatarUrl,
-    avatarData: meta.avatarDataUrl,
-    highlights: meta.highlights,
     now,
   });
 
   const allRows = await loadRowsByPublicKey(db, normalizedKey);
   const vault = await loadVaultByPublicKey(db, normalizedKey);
-  const linkedProfiles = allRows.map((r) =>
-    rowToPublicLinkedProfile(r, params.origin),
-  );
+  const linkedProfiles = allRows.map(rowToPublicLinkedProfile);
   const unified = buildUnifiedKeyResponse(
     normalizedKey,
     allRows,
@@ -773,6 +486,7 @@ export const verifyAndIndexProfile = async (
     identity: {
       ok: true,
       found: true,
+      authenticated: true,
       platform: row.platform,
       handle: row.handle,
       display: formatHandleDisplay(row.platform, row.handle),
@@ -786,14 +500,6 @@ export const verifyAndIndexProfile = async (
       verifiedAt: row.verified_at,
       checkedAt: row.last_checked_at,
       cached: false,
-      profile: {
-        displayName: row.display_name,
-        bio: row.bio,
-        avatarUrl: row.avatar_data
-          ? buildAvatarProxyUrl(params.origin, row.platform, row.handle)
-          : row.avatar_url,
-        highlights: parseHighlightsJson(row.highlights_json),
-      },
       linkedProfiles,
     },
     unified,
@@ -809,6 +515,7 @@ export type ResolveIdentityResult =
   | {
       ok: true;
       found: false;
+      authenticated: false;
       platform: Platform;
       handle: string;
       display: string;
@@ -824,7 +531,6 @@ export type ResolveIdentityResult =
 const identityRowToResponse = (
   row: IdentityRow,
   allRows: IdentityRow[],
-  origin: string,
   cached: boolean,
 ): PublicIdentityResponse => {
   const algorithm = normalizeAlgorithm(row.algorithm);
@@ -836,6 +542,7 @@ const identityRowToResponse = (
   return {
     ok: true,
     found: true,
+    authenticated: true,
     platform: row.platform,
     handle: row.handle,
     display: formatHandleDisplay(row.platform, row.handle),
@@ -849,15 +556,7 @@ const identityRowToResponse = (
     verifiedAt: row.verified_at,
     checkedAt: row.last_checked_at,
     cached,
-    profile: {
-      displayName: row.display_name,
-      bio: row.bio,
-      avatarUrl: row.avatar_data
-        ? buildAvatarProxyUrl(origin, row.platform, row.handle)
-        : row.avatar_url,
-      highlights: parseHighlightsJson(row.highlights_json),
-    },
-    linkedProfiles: allRows.map((r) => rowToPublicLinkedProfile(r, origin)),
+    linkedProfiles: allRows.map(rowToPublicLinkedProfile),
   };
 };
 
@@ -891,7 +590,7 @@ export const resolveIdentity = async (
 
   if (isFreshCache && existing) {
     const allRows = await loadRowsByPublicKey(db, existing.public_key);
-    return identityRowToResponse(existing, allRows, params.origin, true);
+    return identityRowToResponse(existing, allRows, true);
   }
 
   const fetcher = params.fetcher ?? fetch;
@@ -935,15 +634,10 @@ export const resolveIdentity = async (
       fullPublicKey: knownFullKey,
       source: "bio",
       sourceRef: handleCheck.url,
-      displayName: meta.displayName,
-      bio: stripNoAuthTagFromBio(meta.bio),
-      avatarUrl: meta.avatarUrl,
-      avatarData: meta.avatarDataUrl,
-      highlights: meta.highlights,
       now,
     });
     const allRows = await loadRowsByPublicKey(db, saved.public_key);
-    return identityRowToResponse(saved, allRows, params.origin, false);
+    return identityRowToResponse(saved, allRows, false);
   }
 
   if (existing && existing.source === "bio" && meta.reachedProfile) {
@@ -953,12 +647,13 @@ export const resolveIdentity = async (
       .run();
   } else if (existing && existing.source === "post") {
     const allRows = await loadRowsByPublicKey(db, existing.public_key);
-    return identityRowToResponse(existing, allRows, params.origin, true);
+    return identityRowToResponse(existing, allRows, true);
   }
 
   return {
     ok: true,
     found: false,
+    authenticated: false,
     platform: params.platform,
     handle: handleCheck.value,
     display: handleCheck.display,
@@ -1418,37 +1113,4 @@ export const unlinkSignedIdentity = async (
     .run();
 
   return { ok: true, removed: (res.meta?.changes ?? 0) > 0 };
-};
-
-export const getAvatarBytes = async (
-  db: D1Database,
-  platform: Platform,
-  rawHandle: string,
-): Promise<{ bytes: Uint8Array<ArrayBuffer>; contentType: string } | null> => {
-  const handleCheck = validateHandle(platform, rawHandle);
-  if (!handleCheck.valid) return null;
-
-  const row = await db
-    .prepare(
-      `SELECT avatar_data FROM identities WHERE platform = ? AND handle = ?`,
-    )
-    .bind(platform, handleCheck.value)
-    .first<{ avatar_data: string | null }>();
-
-  const dataUrl = row?.avatar_data;
-  if (!dataUrl || !dataUrl.startsWith("data:")) return null;
-
-  const match = dataUrl.match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i);
-  if (!match) return null;
-
-  try {
-    const binary = atob(match[2]);
-    const bytes = new Uint8Array(new ArrayBuffer(binary.length));
-    for (let i = 0; i < binary.length; i++) {
-      bytes[i] = binary.charCodeAt(i);
-    }
-    return { bytes, contentType: match[1] };
-  } catch {
-    return null;
-  }
 };
