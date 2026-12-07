@@ -31,6 +31,7 @@ import {
 import {
   ALL_PLATFORMS,
   isPostFirstPlatform,
+  isPostOnlyPlatform,
   PLATFORM_META,
   PlatformIcon,
   type Platform,
@@ -121,12 +122,13 @@ export function VerifyFlow({
   const [unlinkingKey, setUnlinkingKey] = useState<string | null>(null);
 
   const currentDraft = drafts[platform];
-  const currentMode: VerifyMode = currentDraft.usePostMode ? "post" : "bio";
+  const postOnly = isPostOnlyPlatform(platform);
+  const usePostMode = postOnly || currentDraft.usePostMode;
+  const currentMode: VerifyMode = usePostMode ? "post" : "bio";
   const currentTaskKey: TaskKey = `${platform}:${currentMode}`;
   const currentTask = tasks[currentTaskKey];
   const handle = currentDraft.handle;
   const postUrl = currentDraft.postUrl;
-  const usePostMode = currentDraft.usePostMode;
   const busy = Boolean(currentTask?.busy);
   const error = currentTask?.error ?? null;
   const errorReason = currentTask?.errorReason ?? null;
@@ -251,7 +253,9 @@ export function VerifyFlow({
     e.preventDefault();
     const targetPlatform = platform;
     const targetDraft = drafts[targetPlatform];
-    const targetMode: VerifyMode = targetDraft.usePostMode ? "post" : "bio";
+    const targetUsePost =
+      isPostOnlyPlatform(targetPlatform) || targetDraft.usePostMode;
+    const targetMode: VerifyMode = targetUsePost ? "post" : "bio";
     const taskKey: TaskKey = `${targetPlatform}:${targetMode}`;
     const targetMeta = PLATFORM_META[targetPlatform];
     const targetPublicKey = keypair.publicKey;
@@ -267,7 +271,7 @@ export function VerifyFlow({
       notice: null,
     });
     try {
-      const payload = targetDraft.usePostMode
+      const payload = targetUsePost
         ? {
             platform: targetPlatform,
             publicKey: targetPublicKey,
@@ -462,60 +466,62 @@ export function VerifyFlow({
           })}
         </div>
 
-        {/* Clear Bio vs. Public post mode selector */}
-        <div
-          role="tablist"
-          aria-label="Verification method"
-          className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-neutral-100/80 dark:bg-neutral-900/80 border border-neutral-200/80 dark:border-neutral-800"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={!usePostMode}
-            onClick={() => {
-              updateDraft(platform, { usePostMode: false });
-              setGlobalNotice(null);
-            }}
-            className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-medium transition-all cursor-pointer ${
-              !usePostMode
-                ? "bg-white dark:bg-[#1a1a1a] text-black dark:text-white shadow-xs"
-                : "text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200"
-            }`}
+        {/* Clear Bio vs. Public post mode selector (hidden on post-only platforms like Facebook) */}
+        {!postOnly && (
+          <div
+            role="tablist"
+            aria-label="Verification method"
+            className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-neutral-100/80 dark:bg-neutral-900/80 border border-neutral-200/80 dark:border-neutral-800"
           >
-            {tasks[`${platform}:bio`]?.busy ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-            ) : (
-              <User className="w-3.5 h-3.5 shrink-0" />
-            )}
-            <span>{platform === "linkedin" ? "Bio / About" : "Bio"}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={usePostMode}
-            onClick={() => {
-              updateDraft(platform, { usePostMode: true });
-              setGlobalNotice(null);
-            }}
-            className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-medium transition-all cursor-pointer ${
-              usePostMode
-                ? "bg-white dark:bg-[#1a1a1a] text-black dark:text-white shadow-xs"
-                : "text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200"
-            }`}
-          >
-            {tasks[`${platform}:post`]?.busy ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-            ) : (
-              <Link2 className="w-3.5 h-3.5 shrink-0" />
-            )}
-            <span>Public post</span>
-            {isPostFirstPlatform(platform) && (
-              <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-neutral-200/80 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 font-medium">
-                Best
-              </span>
-            )}
-          </button>
-        </div>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!usePostMode}
+              onClick={() => {
+                updateDraft(platform, { usePostMode: false });
+                setGlobalNotice(null);
+              }}
+              className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                !usePostMode
+                  ? "bg-white dark:bg-[#1a1a1a] text-black dark:text-white shadow-xs"
+                  : "text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200"
+              }`}
+            >
+              {tasks[`${platform}:bio`]?.busy ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              ) : (
+                <User className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span>{platform === "linkedin" ? "Bio / About" : "Bio"}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={usePostMode}
+              onClick={() => {
+                updateDraft(platform, { usePostMode: true });
+                setGlobalNotice(null);
+              }}
+              className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                usePostMode
+                  ? "bg-white dark:bg-[#1a1a1a] text-black dark:text-white shadow-xs"
+                  : "text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200"
+              }`}
+            >
+              {tasks[`${platform}:post`]?.busy ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              ) : (
+                <Link2 className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span>Public post</span>
+              {isPostFirstPlatform(platform) && (
+                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-neutral-200/80 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 font-medium">
+                  Best
+                </span>
+              )}
+            </button>
+          </div>
+        )}
 
         <form onSubmit={handleVerify} className="space-y-3">
           {!usePostMode ? (
