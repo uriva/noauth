@@ -6,7 +6,9 @@ import {
   computeHybridKeyId,
   formatBioTag,
 } from "../worker/lib/crypto";
+import { buildProxyUrl } from "../worker/lib/proxyFetch";
 import { base32Encode, computeTotpForStep } from "../worker/lib/totp";
+import { validateFacebook, validateLinkedIn } from "../worker/lib/validators";
 import type {
   ApiKeyRow,
   AuthenticatorVaultRow,
@@ -845,5 +847,261 @@ describe("NoAuth Post-Quantum Worker API & Authenticator Vault", () => {
       env,
     );
     expect(openProofRes.status).toBe(200);
+  });
+
+  it("accepts bare usernames and @usernames on LinkedIn and Facebook, including short handles", () => {
+    expect(validateLinkedIn("jane-doe")).toMatchObject({
+      valid: true,
+      value: "jane-doe",
+      display: "in/jane-doe",
+    });
+    expect(validateLinkedIn("@jane-doe")).toMatchObject({
+      valid: true,
+      value: "jane-doe",
+    });
+    expect(validateLinkedIn("in/jane-doe/")).toMatchObject({
+      valid: true,
+      value: "jane-doe",
+    });
+    expect(validateLinkedIn("https://il.linkedin.com/in/jane-doe/")).toMatchObject({
+      valid: true,
+      value: "jane-doe",
+    });
+
+    // Short 4-char handles and @usernames work on Facebook too
+    expect(validateFacebook("zuck")).toMatchObject({
+      valid: true,
+      value: "zuck",
+      display: "fb.com/zuck",
+    });
+    expect(validateFacebook("@jane.doe")).toMatchObject({
+      valid: true,
+      value: "jane.doe",
+    });
+    expect(validateFacebook("fb/jane.doe/")).toMatchObject({
+      valid: true,
+      value: "jane.doe",
+    });
+    expect(validateFacebook("id:4")).toMatchObject({
+      valid: true,
+      value: "id:4",
+    });
+  });
+
+  it("falls back to proxyFetcher for LinkedIn profiles and verifies only author-owned posts/bio", async () => {
+    const db = createMockD1();
+    const env: Env = {
+      DB: db,
+      PUBLIC_BASE_URL: "https://noauth.uriv.me",
+      SCRAPECREATORS_API_KEY: "test-sc-key",
+    };
+    const pq = await makePQKeypair();
+    const otherPq = await makePQKeypair();
+    const bioTag = formatBioTag(pq.keyId, "ml-dsa-65+ed25519");
+    const otherTag = formatBioTag(otherPq.keyId, "ml-dsa-65+ed25519");
+
+    // Direct fetcher: ScrapeCreators returns 404, LinkedIn direct returns 999
+    const directFetcher: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("api.scrapecreators.com/v1/linkedin/profile")) {
+        return new Response(JSON.stringify({ error: "not_found" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("", { status: 999 });
+    };
+
+    // Proxy fetcher gets LinkedIn HTML with an author-owned post + a repost by someone else
+    const proxyFetcher: typeof fetch = async () =>
+      new Response(
+        `<html><head>
+          <meta property="og:title" content="Jane Doe | LinkedIn" />
+          <meta property="og:description" content="Builder." />
+          <script type="application/ld+json">
+            {
+              "@context": "http://schema.org",
+              "@graph": [
+                {
+                  "@type": "Person",
+                  "name": "Jane Doe",
+                  "description": "Builder."
+                },
+                {
+                  "@type": "DiscussionForumPosting",
+                  "author": { "@type": "Person", "url": "https://www.linkedin.com/in/someone-else" },
+                  "mainEntityOfPage": "https://www.linkedin.com/posts/someone-else_spoof-activity-123",
+                  "text": "Reposted tag ${otherTag}"
+                },
+                {
+                  "@type": "DiscussionForumPosting",
+                  "author": { "@type": "Person", "url": "https://il.linkedin.com/in/janed" },
+                  "mainEntityOfPage": "https://www.linkedin.com/posts/janed_hello-activity-456",
+                  "text": "My real post ${bioTag}"
+                }
+              ]
+            }
+          </script>
+        </head></html>`,
+        { status: 200, headers: { "Content-Type": "text/html" } },
+      );
+
+    const app = createApp({ fetcher: directFetcher, proxyFetcher });
+
+    // Third-party repost tag must NOT verify janed
+    const spoofRes = await app.request(
+      "https://noauth.uriv.me/api/web/verify-profile",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          platform: "linkedin",
+          handle: "janed",
+          publicKey: otherPq.keyId,
+          fullPublicKey: otherPq.fullPublicKey,
+        }),
+      },
+      env,
+    );
+    expect(spoofRes.status).toBe(422);
+
+    // Bare username typed into postUrl auto-routes to profile verification and succeeds via proxyFetcher
+    const okRes = await app.request(
+      "https://noauth.uriv.me/api/web/verify-profile",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          platform: "linkedin",
+          postUrl: "@janed",
+          publicKey: pq.keyId,
+          fullPublicKey: pq.fullPublicKey,
+        }),
+      },
+      env,
+    );
+    expect(okRes.status).toBe(200);
+    const data = (await okRes.json()) as {
+      ok: boolean;
+      identity: { handle: string; display: string };
+    };
+    expect(data.ok).toBe(true);
+    expect(data.identity.handle).toBe("janed");
+    expect(data.identity.display).toBe("in/janed");
+  });
+
+  it("handles Facebook share/p/ redirects, short handles, and hidden personal profile bios accurately", async () => {
+    const db = createMockD1();
+    const env: Env = {
+      DB: db,
+      PUBLIC_BASE_URL: "https://noauth.uriv.me",
+      SCRAPECREATORS_API_KEY: "test-sc-key",
+    };
+    const pq = await makePQKeypair();
+    const bioTag = formatBioTag(pq.keyId, "ml-dsa-65+ed25519");
+
+    const mockFetcher: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      // Facebook profile is private on ScrapeCreators and only shows boilerplate stub HTML to crawlers
+      if (url.includes("api.scrapecreators.com/v1/facebook/profile")) {
+        return new Response(
+          JSON.stringify({ isPrivate: true, account_status: "private" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://www.facebook.com/jane.doe") {
+        return new Response(
+          `<html><head>
+            <meta property="og:title" content="Jane Doe" />
+            <meta property="og:description" content="Jane Doe is on Facebook. Join Facebook to connect with Jane Doe and others you may know. Facebook gives people the power to share." />
+          </head></html>`,
+          { status: 200, headers: { "Content-Type": "text/html" } },
+        );
+      }
+      // Facebook /share/p/ bounces through /login/?next=...
+      if (url === "https://www.facebook.com/share/p/1ABCdef/") {
+        return new Response(null, {
+          status: 302,
+          headers: {
+            location:
+              "https://www.facebook.com/login/?next=https%3A%2F%2Fwww.facebook.com%2Fzuck%2Fposts%2Fpfbid0123",
+          },
+        });
+      }
+      if (url.includes("api.scrapecreators.com/v1/facebook/post")) {
+        expect(decodeURIComponent(url)).toContain(
+          "https://www.facebook.com/zuck/posts/pfbid0123",
+        );
+        return new Response(
+          JSON.stringify({
+            success: true,
+            post_id: "999888777",
+            description: `Verifying my key ${bioTag}`,
+            url: "https://www.facebook.com/zuck/posts/pfbid0123",
+            author: { id: "4", name: "Mark", handle: null, url: null },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("", { status: 404 });
+    };
+
+    const app = createApp({ fetcher: mockFetcher });
+
+    // 1. Personal Facebook profile with boilerplate stub returns private_or_unavailable (not false key_not_found)
+    const bioRes = await app.request(
+      "https://noauth.uriv.me/api/web/verify-profile",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          platform: "facebook",
+          handle: "jane.doe",
+          publicKey: pq.keyId,
+          fullPublicKey: pq.fullPublicKey,
+        }),
+      },
+      env,
+    );
+    expect(bioRes.status).toBe(422);
+    const bioData = (await bioRes.json()) as { ok: boolean; reason: string };
+    expect(bioData.reason).toBe("private_or_unavailable");
+
+    // 2. Facebook /share/p/ link pasted even in handle field auto-routes, unwraps redirect, and verifies 4-char handle
+    const postRes = await app.request(
+      "https://noauth.uriv.me/api/web/verify-profile",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          platform: "facebook",
+          handle: "https://www.facebook.com/share/p/1ABCdef/",
+          publicKey: pq.keyId,
+          fullPublicKey: pq.fullPublicKey,
+        }),
+      },
+      env,
+    );
+    expect(postRes.status).toBe(200);
+    const postData = (await postRes.json()) as {
+      ok: boolean;
+      identity: { handle: string; source: string };
+    };
+    expect(postData.ok).toBe(true);
+    expect(postData.identity.handle).toBe("zuck");
+    expect(postData.identity.source).toBe("post");
+  });
+
+  it("builds residential proxy URLs cleanly with defaults and custom domains", () => {
+    expect(
+      buildProxyUrl({ login: "user+1", password: "p@ss:word" }),
+    ).toBe("http://user%2B1:p%40ss%3Aword@gw.dataimpulse.com:823");
+    expect(
+      buildProxyUrl({
+        login: "user",
+        password: "secret",
+        domain: "https://proxy.example.com:8443",
+      }),
+    ).toBe("http://user:secret@proxy.example.com:8443");
   });
 });

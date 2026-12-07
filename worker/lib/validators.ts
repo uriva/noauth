@@ -236,23 +236,29 @@ export const validateTwitter = (raw: string): HandleValidationResult => {
 };
 
 export const validateLinkedIn = (raw: string): HandleValidationResult => {
-  const trimmed = raw.trim();
+  const trimmed = raw.trim().replace(/\/+$/, "");
   let slug = "";
 
   const inUrlMatch = trimmed.match(
     /^(?:https?:\/\/)?(?:[a-z]{2,3}\.|www\.|m\.)?linkedin\.com\/in\/([^/?#]+)/i,
   );
   if (inUrlMatch) {
-    slug = decodeURIComponent(inUrlMatch[1]);
+    try {
+      slug = decodeURIComponent(inUrlMatch[1]);
+    } catch {
+      slug = inUrlMatch[1];
+    }
   } else if (/^in\/([a-zA-Z0-9-]{3,100})$/i.test(trimmed)) {
     slug = trimmed.slice(3);
+  } else if (/^@([a-zA-Z0-9-]{3,100})$/.test(trimmed)) {
+    slug = trimmed.slice(1);
   } else if (/^[a-zA-Z0-9-]{3,100}$/.test(trimmed)) {
     slug = trimmed;
   } else {
     return {
       valid: false,
       error:
-        "Invalid LinkedIn profile. Use a linkedin.com/in/username link or profile slug.",
+        "Invalid LinkedIn profile. Use your username (e.g. your-name) or linkedin.com/in/your-name link.",
     };
   }
 
@@ -269,7 +275,7 @@ export const validateLinkedIn = (raw: string): HandleValidationResult => {
   ) {
     return {
       valid: false,
-      error: `Invalid LinkedIn profile "${raw}". Provide a valid linkedin.com/in/... profile URL.`,
+      error: `Invalid LinkedIn profile "${raw}". Use your username (e.g. your-name) or linkedin.com/in/your-name link.`,
     };
   }
 
@@ -283,10 +289,10 @@ export const validateLinkedIn = (raw: string): HandleValidationResult => {
 };
 
 export const validateFacebook = (raw: string): HandleValidationResult => {
-  const trimmed = raw.trim();
+  const trimmed = raw.trim().replace(/\/+$/, "");
   let identifier = "";
 
-  if (/^id:\d{5,20}$/i.test(trimmed)) {
+  if (/^id:\d{1,25}$/i.test(trimmed)) {
     identifier = `id:${trimmed.slice(3)}`;
     return {
       valid: true,
@@ -298,7 +304,7 @@ export const validateFacebook = (raw: string): HandleValidationResult => {
   }
 
   const profileIdMatch = trimmed.match(
-    /^(?:https?:\/\/)?(?:www\.|m\.|mbasic\.|web\.|mobile\.)?(?:facebook\.com|fb\.com)\/profile\.php\?[^#]*\bid=(\d{5,20})/i,
+    /^(?:https?:\/\/)?(?:www\.|m\.|mbasic\.|web\.|mobile\.)?(?:facebook\.com|fb\.com)\/profile\.php\?[^#]*\bid=(\d{1,25})/i,
   );
   if (profileIdMatch) {
     identifier = `id:${profileIdMatch[1]}`;
@@ -312,7 +318,7 @@ export const validateFacebook = (raw: string): HandleValidationResult => {
   }
 
   const peopleIdMatch = trimmed.match(
-    /^(?:https?:\/\/)?(?:www\.|m\.|mbasic\.|web\.|mobile\.)?(?:facebook\.com|fb\.com)\/people\/[^/?#]+\/(\d{5,20})(?:\/|$|\?|#)/i,
+    /^(?:https?:\/\/)?(?:www\.|m\.|mbasic\.|web\.|mobile\.)?(?:facebook\.com|fb\.com)\/people\/[^/?#]+\/(\d{1,25})(?:\/|$|\?|#)/i,
   );
   if (peopleIdMatch) {
     identifier = `id:${peopleIdMatch[1]}`;
@@ -330,20 +336,24 @@ export const validateFacebook = (raw: string): HandleValidationResult => {
   );
   if (urlMatch) {
     identifier = urlMatch[1];
-  } else if (/^[a-zA-Z0-9.]{5,50}$/.test(trimmed)) {
+  } else if (/^fb\/([a-zA-Z0-9.]{3,50})$/i.test(trimmed)) {
+    identifier = trimmed.slice(3);
+  } else if (/^@([a-zA-Z0-9.]{3,50})$/.test(trimmed)) {
+    identifier = trimmed.slice(1);
+  } else if (/^[a-zA-Z0-9.]{3,50}$/.test(trimmed)) {
     identifier = trimmed;
   } else {
     return {
       valid: false,
       error:
-        "Invalid Facebook profile. Use a facebook.com/username link, fb.com/username, or profile.php?id=... link.",
+        "Invalid Facebook profile. Use your username (e.g. your.name) or facebook.com/username link.",
     };
   }
 
   identifier = identifier.toLowerCase().trim();
 
   if (
-    identifier.length < 5 ||
+    identifier.length < 3 ||
     identifier.length > 50 ||
     !/^[a-z0-9.]+$/.test(identifier) ||
     identifier.startsWith(".") ||
@@ -353,7 +363,7 @@ export const validateFacebook = (raw: string): HandleValidationResult => {
   ) {
     return {
       valid: false,
-      error: `Invalid Facebook profile "${raw}". Provide a valid Facebook profile URL or username (5–50 characters).`,
+      error: `Invalid Facebook profile "${raw}". Use your username (e.g. your.name) or facebook.com/username link.`,
     };
   }
 
@@ -364,6 +374,27 @@ export const validateFacebook = (raw: string): HandleValidationResult => {
     display: formatHandleDisplay("facebook", identifier),
     url: buildProfileUrl("facebook", identifier),
   };
+};
+
+export const isLikelyPostUrl = (platform: Platform, raw: string): boolean => {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (platform === "linkedin") {
+    return /(?:lnkd\.in\/|linkedin\.com\/(?:posts|feed\/update|pulse)\/)/i.test(
+      trimmed,
+    );
+  }
+  if (platform === "facebook") {
+    return /(?:fb\.watch\/|(?:facebook\.com|fb\.com)\/(?:share\/|permalink\.php|story\.php|reel\/|watch\/|photo\/|[^/?#]+\/(?:posts|photos|videos)\/))/i.test(
+      trimmed,
+    );
+  }
+  if (platform === "twitter") {
+    return /(?:x\.com|twitter\.com)\/[^/?#]+\/status(?:es)?\/\d+/i.test(trimmed);
+  }
+  return /(?:instagram\.com|instagr\.am)\/(?:(?:p|reel|reels|tv)\/|[^/?#]+\/(?:p|reel|reels|tv)\/)/i.test(
+    trimmed,
+  );
 };
 
 export const validateHandle = (

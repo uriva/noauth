@@ -295,7 +295,71 @@ export const upgradeTwitterAvatarUrl = (
   return url.replace(/_normal(\.[a-z0-9]+)(\?.*)?$/i, "_400x400$1$2");
 };
 
-const extractRawProfileText = (html: string): string | null => {
+const isLinkedInPostAuthoredByHandle = (
+  urlOrLink: string | null | undefined,
+  authorUrl: string | null | undefined,
+  expectedHandle: string,
+): boolean => {
+  const normalizedHandle = expectedHandle.toLowerCase();
+  if (authorUrl) {
+    const checked = validateLinkedIn(authorUrl);
+    if (checked.valid && checked.value === normalizedHandle) return true;
+  }
+  if (urlOrLink) {
+    const lower = urlOrLink.toLowerCase();
+    const encoded = encodeURIComponent(normalizedHandle).toLowerCase();
+    if (
+      lower.includes(`/posts/${normalizedHandle}_`) ||
+      lower.includes(`/posts/${encoded}_`)
+    ) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const isAuthWallHtml = (
+  platform: Platform,
+  html: string,
+  finalUrl: string,
+): boolean => {
+  const lowerUrl = finalUrl.toLowerCase();
+  if (
+    /\/(authwall|login|uas\/login|checkpoint|challenge|recover)\b/i.test(
+      lowerUrl,
+    )
+  ) {
+    return true;
+  }
+  const title =
+    extractMetaContent(html, "og:title") ??
+    extractMetaContent(html, "twitter:title") ??
+    html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]?.trim() ??
+    "";
+  const cleanTitle = decodeHtmlEntities(title).trim();
+  if (
+    platform === "linkedin" &&
+    /^(?:sign up|sign in|join linkedin|linkedin login|security verification|linkedin\b)/i.test(
+      cleanTitle,
+    )
+  ) {
+    return true;
+  }
+  if (
+    platform === "facebook" &&
+    /^(?:log in(?:to)? facebook|facebook\s*[-–|]?\s*log in|sign up for facebook)/i.test(
+      cleanTitle,
+    )
+  ) {
+    return true;
+  }
+  return false;
+};
+
+const extractRawProfileText = (
+  html: string,
+  options?: { platform?: Platform; expectedHandle?: string },
+): string | null => {
   const parts: string[] = [];
   for (const key of [
     "og:title",
@@ -308,6 +372,39 @@ const extractRawProfileText = (html: string): string | null => {
     if (val) parts.push(val);
   }
   for (const block of extractJsonLdBlocks(html)) {
+    const t = block["@type"];
+    const isPostBlock =
+      t === "DiscussionForumPosting" ||
+      t === "SocialMediaPosting" ||
+      (Array.isArray(t) &&
+        (t.includes("DiscussionForumPosting") ||
+          t.includes("SocialMediaPosting")));
+
+    if (
+      isPostBlock &&
+      options?.platform === "linkedin" &&
+      options.expectedHandle
+    ) {
+      const author = block.author as Record<string, unknown> | undefined;
+      const authorUrl =
+        author && typeof author.url === "string" ? author.url : null;
+      const postUrl =
+        typeof block.mainEntityOfPage === "string"
+          ? block.mainEntityOfPage
+          : typeof block.url === "string"
+            ? block.url
+            : null;
+      if (
+        !isLinkedInPostAuthoredByHandle(
+          postUrl,
+          authorUrl,
+          options.expectedHandle,
+        )
+      ) {
+        continue;
+      }
+    }
+
     for (const field of [
       "name",
       "headline",
@@ -352,6 +449,8 @@ export interface FetchPublicProfileOptions {
   authorName?: string | null;
   authorAvatarUrl?: string | null;
   scrapeCreatorsApiKey?: string;
+  proxyFetcher?: typeof fetch;
+  expectedPublicKey?: string;
 }
 
 interface ScrapeCreatorsProfileResult {
@@ -1233,7 +1332,11 @@ const fetchFacebookProfileViaScrapeCreators = async (
       intro?: string;
       bio?: string;
       about?: string;
+      description?: string;
+      biography?: string;
       category?: string;
+      website?: string;
+      links?: unknown[];
       profilePicLarge?: string;
       profilePicMedium?: string;
       profilePicSmall?: string;
@@ -1248,7 +1351,16 @@ const fetchFacebookProfileViaScrapeCreators = async (
         rawTextParts: [],
       };
     }
-    if (!json.name && !json.pageIntro && !json.intro && !json.bio) return null;
+    if (
+      !json.name &&
+      !json.pageIntro &&
+      !json.intro &&
+      !json.bio &&
+      !json.about &&
+      !json.description
+    ) {
+      return null;
+    }
 
     const rawTextParts: string[] = [];
     const displayName = json.name?.trim() || null;
@@ -1257,6 +1369,8 @@ const fetchFacebookProfileViaScrapeCreators = async (
       json.intro?.trim() ||
       json.bio?.trim() ||
       json.about?.trim() ||
+      json.description?.trim() ||
+      json.biography?.trim() ||
       null;
     if (displayName) rawTextParts.push(displayName);
     for (const part of [
@@ -1264,9 +1378,25 @@ const fetchFacebookProfileViaScrapeCreators = async (
       json.intro,
       json.bio,
       json.about,
+      json.description,
+      json.biography,
       json.category,
+      json.website,
     ]) {
       if (typeof part === "string" && part.trim()) rawTextParts.push(part.trim());
+    }
+    if (Array.isArray(json.links)) {
+      for (const link of json.links) {
+        if (typeof link === "string" && link.trim()) {
+          rawTextParts.push(link.trim());
+        } else if (link && typeof link === "object") {
+          for (const val of Object.values(link as Record<string, unknown>)) {
+            if (typeof val === "string" && val.trim()) {
+              rawTextParts.push(val.trim());
+            }
+          }
+        }
+      }
     }
 
     const rawAvatar =
@@ -1290,6 +1420,57 @@ const fetchFacebookProfileViaScrapeCreators = async (
   }
 };
 
+const fetchFacebookProfilePostsTextViaScrapeCreators = async (
+  handle: string,
+  apiKey: string,
+  fetcher: typeof fetch,
+): Promise<string[]> => {
+  try {
+    const profileUrl = buildProfileUrl("facebook", handle);
+    const res = await fetcher(
+      `${SCRAPECREATORS_API_BASE}/facebook/profile/posts?url=${encodeURIComponent(profileUrl)}`,
+      {
+        method: "GET",
+        headers: { "x-api-key": apiKey, Accept: "application/json" },
+      },
+    );
+    if (!res.ok) return [];
+    const json = (await res.json()) as {
+      isPrivate?: boolean;
+      account_status?: string;
+      posts?: Array<{
+        text?: string | null;
+        description?: string | null;
+        url?: string | null;
+        permalink?: string | null;
+        author?: { id?: string | null; name?: string | null } | null;
+      }>;
+    };
+    if (json.isPrivate || json.account_status === "private") return [];
+    const texts: string[] = [];
+    for (const post of (json.posts ?? []).slice(0, 5)) {
+      const postText = (post?.text ?? post?.description ?? "").trim();
+      if (!postText) continue;
+      // Ensure post belongs to this profile when URL carries a vanity slug
+      const postUrl = post.url || post.permalink || "";
+      const slugMatch = postUrl.match(
+        /facebook\.com\/([a-zA-Z0-9.]{3,50})\/(?:posts|photos|videos)\//i,
+      );
+      if (
+        slugMatch &&
+        !handle.startsWith("id:") &&
+        slugMatch[1].toLowerCase() !== handle.toLowerCase()
+      ) {
+        continue;
+      }
+      texts.push(postText);
+    }
+    return texts;
+  } catch {
+    return [];
+  }
+};
+
 const fetchLinkedInProfileViaScrapeCreators = async (
   handle: string,
   apiKey: string,
@@ -1304,6 +1485,16 @@ const fetchLinkedInProfileViaScrapeCreators = async (
         headers: { "x-api-key": apiKey, Accept: "application/json" },
       },
     );
+    if (res.status === 404) {
+      return {
+        reachedProfile: false,
+        isPrivateProfile: true,
+        displayName: null,
+        bio: null,
+        avatarUrl: null,
+        rawTextParts: [],
+      };
+    }
     if (!res.ok) return null;
     const json = (await res.json()) as {
       error?: string;
@@ -1311,8 +1502,26 @@ const fetchLinkedInProfileViaScrapeCreators = async (
       headline?: string;
       about?: string;
       image?: string;
-      recentPosts?: Array<{ title?: string; text?: string; url?: string; link?: string }>;
-      activity?: Array<{ title?: string; text?: string; url?: string; link?: string }>;
+      recentPosts?: Array<{
+        title?: string;
+        text?: string;
+        url?: string;
+        link?: string;
+        activityType?: string;
+      }>;
+      activity?: Array<{
+        title?: string;
+        text?: string;
+        url?: string;
+        link?: string;
+        activityType?: string;
+      }>;
+      projects?: Array<{ name?: string; description?: string }>;
+      articles?: Array<{ headline?: string; articleBody?: string }>;
+      experience?: Array<{
+        name?: string;
+        member?: { description?: string };
+      }>;
     };
     if (json.error === "not_found") {
       return {
@@ -1333,20 +1542,36 @@ const fetchLinkedInProfileViaScrapeCreators = async (
     if (json.headline?.trim()) rawTextParts.push(json.headline.trim());
     if (json.about?.trim()) rawTextParts.push(json.about.trim());
 
+    for (const proj of (json.projects ?? []).slice(0, 6)) {
+      if (proj?.name?.trim()) rawTextParts.push(proj.name.trim());
+      if (proj?.description?.trim()) rawTextParts.push(proj.description.trim());
+    }
+    for (const art of (json.articles ?? []).slice(0, 4)) {
+      if (art?.headline?.trim()) rawTextParts.push(art.headline.trim());
+      if (art?.articleBody?.trim()) rawTextParts.push(art.articleBody.trim());
+    }
+    for (const exp of (json.experience ?? []).slice(0, 4)) {
+      if (exp?.member?.description?.trim()) {
+        rawTextParts.push(exp.member.description.trim());
+      }
+    }
+
     const highlights: ProfileHighlight[] = [];
     for (const post of [
       ...(json.recentPosts ?? []),
       ...(json.activity ?? []),
     ].slice(0, 8)) {
-      if (post?.title?.trim()) rawTextParts.push(post.title.trim());
-      if (post?.text?.trim()) rawTextParts.push(post.text.trim());
+      const postLink = post?.url || post?.link || "";
+      const isOwnPost = isLinkedInPostAuthoredByHandle(postLink, null, handle);
+      if (isOwnPost) {
+        if (post?.title?.trim()) rawTextParts.push(post.title.trim());
+        if (post?.text?.trim()) rawTextParts.push(post.text.trim());
+      }
       const snippet = (post?.text || post?.title || "")
         .replace(/\s+/g, " ")
         .trim();
       if (snippet.length >= 25 && highlights.length < 2) {
-        const postUrl = (post?.url || post?.link || "").startsWith("https://")
-          ? post?.url || post?.link
-          : undefined;
+        const postUrl = postLink.startsWith("https://") ? postLink : undefined;
         if (!highlights.some((h) => h.text === snippet)) {
           highlights.push({
             platform: "linkedin",
@@ -1416,6 +1641,24 @@ export const fetchPublicProfileMeta = async (
       if (sc.bio) bio = sc.bio;
       if (sc.avatarUrl) avatarUrl = sc.avatarUrl;
       rawTextParts.push(...sc.rawTextParts);
+
+      // For public Facebook profiles/pages, also check their recent public posts
+      // when verifying a specific key that wasn't in the bio itself.
+      if (
+        platform === "facebook" &&
+        fallback.expectedPublicKey &&
+        !textContainsPublicKey(rawTextParts.join("\n"), fallback.expectedPublicKey)
+      ) {
+        const postTexts = await fetchFacebookProfilePostsTextViaScrapeCreators(
+          handle,
+          fallback.scrapeCreatorsApiKey,
+          fetcher,
+        );
+        if (postTexts.length > 0) {
+          rawTextParts.push(...postTexts);
+        }
+      }
+
       const avatarDataUrl = await downloadProfileAvatarDataUrl(
         avatarUrl,
         platform,
@@ -1434,45 +1677,68 @@ export const fetchPublicProfileMeta = async (
     }
   }
 
-  for (const ua of CRAWLER_USER_AGENTS) {
-    try {
-      const { response } = await fetchWithSafePlatformRedirects(
-        profileUrl,
-        platform,
-        ua,
-        fetcher,
-      );
-      if (!response.ok) continue;
+  const crawlProfileUrl =
+    platform === "linkedin" ? profileUrl.replace(/\/+$/, "") : profileUrl;
 
-      const html = await response.text();
-      const rawText = extractRawProfileText(html);
-      if (rawText) rawTextParts.push(rawText);
+  const tryCrawlerFetch = async (
+    activeFetcher: typeof fetch,
+    userAgents: string[],
+  ): Promise<void> => {
+    for (const ua of userAgents) {
+      try {
+        const { response, finalUrl } = await fetchWithSafePlatformRedirects(
+          crawlProfileUrl,
+          platform,
+          ua,
+          activeFetcher,
+        );
+        if (!response.ok) continue;
 
-      if (platform === "facebook") {
-        const parsed = parseFacebookProfileHtml(html);
-        if (parsed.displayName || parsed.bio || parsed.avatarUrl || rawText) {
-          reachedProfile = true;
+        const html = await response.text();
+        if (isAuthWallHtml(platform, html, finalUrl)) continue;
+
+        const rawText = extractRawProfileText(html, {
+          platform,
+          expectedHandle: handle,
+        });
+        if (rawText) rawTextParts.push(rawText);
+
+        if (platform === "facebook") {
+          const parsed = parseFacebookProfileHtml(html);
+          // Facebook often returns a logged-out stub with only og:title (name)
+          // and generic "X is on Facebook. Join Facebook..." boilerplate while
+          // hiding the user's actual bio. Only mark reachedProfile when an actual
+          // bio was exposed (rawTextParts is still preserved in case the tag appears).
+          if (parsed.bio) {
+            reachedProfile = true;
+          }
+          if (parsed.displayName) displayName = parsed.displayName;
+          if (parsed.bio) bio = parsed.bio;
+          if (parsed.avatarUrl) avatarUrl = parsed.avatarUrl;
+        } else {
+          const parsed = parseLinkedInProfileHtml(html);
+          if (parsed.displayName || parsed.bio || parsed.avatarUrl) {
+            reachedProfile = true;
+          }
+          if (parsed.displayName) displayName = parsed.displayName;
+          if (parsed.bio) bio = parsed.bio;
+          if (parsed.avatarUrl) avatarUrl = parsed.avatarUrl;
+          if (parsed.highlights.length > 0 && highlights.length === 0) {
+            highlights = parsed.highlights;
+          }
         }
-        if (parsed.displayName) displayName = parsed.displayName;
-        if (parsed.bio) bio = parsed.bio;
-        if (parsed.avatarUrl) avatarUrl = parsed.avatarUrl;
-      } else {
-        const parsed = parseLinkedInProfileHtml(html);
-        if (parsed.displayName || parsed.bio || parsed.avatarUrl || rawText) {
-          reachedProfile = true;
-        }
-        if (parsed.displayName) displayName = parsed.displayName;
-        if (parsed.bio) bio = parsed.bio;
-        if (parsed.avatarUrl) avatarUrl = parsed.avatarUrl;
-        if (parsed.highlights.length > 0 && highlights.length === 0) {
-          highlights = parsed.highlights;
-        }
+
+        if (reachedProfile && (bio || rawText)) break;
+      } catch {
+        // continue
       }
-
-      if (displayName && (bio || rawText)) break;
-    } catch {
-      // continue
     }
+  };
+
+  await tryCrawlerFetch(fetcher, CRAWLER_USER_AGENTS);
+
+  if (!reachedProfile && fallback?.proxyFetcher) {
+    await tryCrawlerFetch(fallback.proxyFetcher, CRAWLER_USER_AGENTS);
   }
 
   const avatarDataUrl = await downloadProfileAvatarDataUrl(
@@ -1517,6 +1783,7 @@ export type FetchSocialPostResult =
 export interface FetchSocialPostOptions {
   scrapeCreatorsApiKey?: string;
   expectedPublicKey?: string;
+  proxyFetcher?: typeof fetch;
 }
 
 const resolveLinkedInShortUrl = async (
@@ -1550,6 +1817,109 @@ const resolveLinkedInShortUrl = async (
     // keep original
   }
   return currentUrl;
+};
+
+const isFacebookShareOrShortUrl = (urlStr: string): boolean => {
+  try {
+    const u = new URL(urlStr);
+    const h = u.hostname.toLowerCase();
+    return (
+      h === "fb.watch" ||
+      h === "www.fb.watch" ||
+      /^\/share\//i.test(u.pathname)
+    );
+  } catch {
+    return false;
+  }
+};
+
+const resolveFacebookShareUrl = async (
+  shareUrl: string,
+  fetcher: typeof fetch,
+  proxyFetcher?: typeof fetch,
+): Promise<string> => {
+  const attempt = async (activeFetcher: typeof fetch): Promise<string> => {
+    let currentUrl = shareUrl;
+    for (let hop = 0; hop < MAX_REDIRECTS; hop++) {
+      const res = await activeFetcher(currentUrl, {
+        method: "GET",
+        redirect: "manual",
+        headers: {
+          "User-Agent": CRAWLER_USER_AGENTS[0],
+          Accept: "text/html,application/xhtml+xml,*/*;q=0.8",
+          "Accept-Language": "en-US,en;q=0.9",
+        },
+      });
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get("location");
+        if (!location) break;
+        const nextUrl = new URL(location, currentUrl).toString();
+        if (!isAllowedHostForPlatform(nextUrl, "facebook")) break;
+        // If Facebook bounced to /login/?next=..., unwrap the destination URL
+        const nextParsed = new URL(nextUrl);
+        if (/^\/login\b/i.test(nextParsed.pathname)) {
+          const unwrapped = nextParsed.searchParams.get("next");
+          if (unwrapped && isAllowedHostForPlatform(unwrapped, "facebook")) {
+            return unwrapped;
+          }
+          break;
+        }
+        currentUrl = nextUrl;
+        if (!isFacebookShareOrShortUrl(currentUrl)) return currentUrl;
+        continue;
+      }
+      break;
+    }
+    return currentUrl;
+  };
+
+  try {
+    const resolved = await attempt(fetcher);
+    if (resolved !== shareUrl) return resolved;
+  } catch {
+    // fall through
+  }
+  if (proxyFetcher) {
+    try {
+      const resolved = await attempt(proxyFetcher);
+      if (resolved !== shareUrl) return resolved;
+    } catch {
+      // keep original
+    }
+  }
+  return shareUrl;
+};
+
+const extractFacebookHandleFromUrlOrHandle = (
+  raw: string | null | undefined,
+): string | null => {
+  if (!raw || !raw.trim()) return null;
+  const trimmed = raw.trim();
+
+  // Direct handle or profile URL (facebook.com/<user>, profile.php?id=..., people/.../<id>)
+  const direct = validateFacebook(trimmed);
+  if (direct.valid) return direct.value;
+
+  // Post/photo/video/permalink URLs
+  try {
+    const u = new URL(
+      /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`,
+    );
+    const idParam = u.searchParams.get("id");
+    if (idParam && /^\d{1,25}$/.test(idParam)) {
+      return `id:${idParam}`;
+    }
+    const postMatch = u.pathname.match(
+      /^\/([a-zA-Z0-9.]{3,50})\/(?:posts|photos|videos)\//i,
+    );
+    if (postMatch) {
+      const checked = validateFacebook(postMatch[1]);
+      if (checked.valid) return checked.value;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
 };
 
 const fetchTwitterPost = async (
@@ -1830,11 +2200,19 @@ export const fetchSocialPost = async (
     };
   }
 
+  const originalNormalizedUrl = normalizedUrl;
+
   if (platform === "linkedin") {
     const u = new URL(normalizedUrl);
     if (isLinkedInShortHost(u.hostname)) {
       normalizedUrl = await resolveLinkedInShortUrl(normalizedUrl, fetcher);
     }
+  } else if (platform === "facebook" && isFacebookShareOrShortUrl(normalizedUrl)) {
+    normalizedUrl = await resolveFacebookShareUrl(
+      normalizedUrl,
+      fetcher,
+      options?.proxyFetcher,
+    );
   }
 
   // Primary via ScrapeCreators when available
@@ -1955,23 +2333,34 @@ export const fetchSocialPost = async (
         // fall through to direct HTML
       }
     } else if (platform === "facebook") {
-      try {
-        const res = await fetcher(
-          `${SCRAPECREATORS_API_BASE}/facebook/post?url=${encodeURIComponent(normalizedUrl)}`,
-          {
-            method: "GET",
-            headers: {
-              "x-api-key": options.scrapeCreatorsApiKey,
-              Accept: "application/json",
+      const fbPostUrls =
+        normalizedUrl !== originalNormalizedUrl
+          ? [normalizedUrl, originalNormalizedUrl]
+          : [normalizedUrl];
+      for (const targetPostUrl of fbPostUrls) {
+        try {
+          const res = await fetcher(
+            `${SCRAPECREATORS_API_BASE}/facebook/post?url=${encodeURIComponent(targetPostUrl)}`,
+            {
+              method: "GET",
+              headers: {
+                "x-api-key": options.scrapeCreatorsApiKey,
+                Accept: "application/json",
+              },
             },
-          },
-        );
-        if (res.ok) {
+          );
+          if (!res.ok) continue;
           const json = (await res.json()) as {
             error?: string;
             post_id?: string | null;
+            url?: string | null;
             description?: string | null;
             text?: string | null;
+            message?: string | null;
+            link_attachment?: {
+              title?: string | null;
+              description?: string | null;
+            } | null;
             author?: {
               id?: string | null;
               name?: string | null;
@@ -1979,165 +2368,245 @@ export const fetchSocialPost = async (
               url?: string | null;
               image?: string | null;
             } | null;
+            comments?: Array<{
+              id?: string | null;
+              text?: string | null;
+              author?: {
+                id?: string | null;
+                name?: string | null;
+                handle?: string | null;
+                url?: string | null;
+              } | null;
+            }>;
           };
-          if (json.error !== "not_found") {
-            let authorHandle: string | null = null;
-            for (const cand of [json.author?.handle, json.author?.url]) {
-              if (!cand) continue;
-              const checked = validateFacebook(cand);
-              if (checked.valid) {
-                authorHandle = checked.value;
-                break;
+          if (json.error === "not_found") continue;
+
+          let authorHandle: string | null = null;
+          for (const cand of [
+            json.author?.handle,
+            json.author?.url,
+            json.url,
+            normalizedUrl,
+            originalNormalizedUrl,
+          ]) {
+            const extracted = extractFacebookHandleFromUrlOrHandle(cand);
+            if (extracted) {
+              authorHandle = extracted;
+              break;
+            }
+          }
+          if (
+            !authorHandle &&
+            json.author?.id &&
+            /^\d{1,25}$/.test(String(json.author.id).trim())
+          ) {
+            authorHandle = `id:${String(json.author.id).trim()}`;
+          }
+
+          const combinedPostText = [
+            json.description,
+            json.text,
+            json.message,
+            json.link_attachment?.title,
+            json.link_attachment?.description,
+          ]
+            .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+            .join("\n")
+            .trim();
+
+          const expectedKey = options.expectedPublicKey;
+          const postBodyHasKey = expectedKey
+            ? textContainsPublicKey(combinedPostText, expectedKey)
+            : extractPublicKeysFromText(combinedPostText).length > 0;
+
+          if (!postBodyHasKey && Array.isArray(json.comments)) {
+            for (const comment of json.comments) {
+              if (!comment?.text) continue;
+              const matched = expectedKey
+                ? textContainsPublicKey(comment.text, expectedKey)
+                : extractPublicKeysFromText(comment.text).length > 0;
+              if (!matched) continue;
+              let commenterHandle =
+                extractFacebookHandleFromUrlOrHandle(comment.author?.handle) ??
+                extractFacebookHandleFromUrlOrHandle(comment.author?.url);
+              if (
+                !commenterHandle &&
+                comment.author?.id &&
+                /^\d{1,25}$/.test(String(comment.author.id).trim())
+              ) {
+                commenterHandle = `id:${String(comment.author.id).trim()}`;
               }
-            }
-            if (
-              !authorHandle &&
-              json.author?.id &&
-              /^\d{5,25}$/.test(String(json.author.id).trim())
-            ) {
-              authorHandle = `id:${String(json.author.id).trim()}`;
-            }
-            const text = (json.description ?? json.text ?? "").trim() || null;
-            const rawImg = json.author?.image ?? null;
-            const authorAvatarUrl =
-              rawImg &&
-              !isTinyAvatarThumbnail(rawImg) &&
-              isAllowedAvatarHost(rawImg, "facebook")
-                ? rawImg
-                : null;
-            if (authorHandle) {
+              if (!commenterHandle) continue;
               return {
                 ok: true,
                 platform: "facebook",
-                authorHandle,
-                authorName: json.author?.name?.trim() || null,
-                authorAvatarUrl,
-                postRef: json.post_id
-                  ? `fb:${json.post_id}`
-                  : `fb:${authorHandle}`,
-                text,
+                authorHandle: commenterHandle,
+                authorName: comment.author?.name?.trim() || null,
+                authorAvatarUrl: null,
+                postRef: comment.id
+                  ? `fb_comment:${comment.id}`
+                  : `fb:${commenterHandle}:comment`,
+                text: comment.text,
               };
             }
           }
+
+          const rawImg = json.author?.image ?? null;
+          const authorAvatarUrl =
+            rawImg &&
+            !isTinyAvatarThumbnail(rawImg) &&
+            isAllowedAvatarHost(rawImg, "facebook")
+              ? rawImg
+              : null;
+          if (authorHandle && combinedPostText) {
+            return {
+              ok: true,
+              platform: "facebook",
+              authorHandle,
+              authorName: json.author?.name?.trim() || null,
+              authorAvatarUrl,
+              postRef: json.post_id
+                ? `fb:${json.post_id}`
+                : `fb:${authorHandle}`,
+              text: combinedPostText,
+            };
+          }
+        } catch {
+          // try next candidate / fall through
         }
-      } catch {
-        // fall through to direct HTML
       }
     }
   }
 
-  // Direct crawler fetch fallback for LinkedIn & Facebook posts
-  for (const ua of CRAWLER_USER_AGENTS) {
-    try {
-      const { response, finalUrl } = await fetchWithSafePlatformRedirects(
-        normalizedUrl,
-        platform,
-        ua,
-        fetcher,
-      );
-      if (!response.ok) continue;
-      const html = await response.text();
+  // Direct crawler fetch fallback (and optional residential proxy fallback) for LinkedIn & Facebook posts
+  const tryDirectPostFetch = async (
+    activeFetcher: typeof fetch,
+    userAgents: string[],
+  ): Promise<FetchSocialPostResult | null> => {
+    for (const ua of userAgents) {
+      try {
+        const { response, finalUrl } = await fetchWithSafePlatformRedirects(
+          normalizedUrl,
+          platform,
+          ua,
+          activeFetcher,
+        );
+        if (!response.ok) continue;
+        const html = await response.text();
+        if (isAuthWallHtml(platform, html, finalUrl)) continue;
 
-      const ogUrl = extractMetaContent(html, "og:url") ?? finalUrl;
-      const ogTitle =
-        extractMetaContent(html, "og:title") ??
-        extractMetaContent(html, "twitter:title");
-      const ogDesc =
-        extractMetaContent(html, "og:description") ??
-        extractMetaContent(html, "description") ??
-        extractMetaContent(html, "twitter:description");
+        const ogUrl = extractMetaContent(html, "og:url") ?? finalUrl;
+        const ogTitle =
+          extractMetaContent(html, "og:title") ??
+          extractMetaContent(html, "twitter:title");
+        const ogDesc =
+          extractMetaContent(html, "og:description") ??
+          extractMetaContent(html, "description") ??
+          extractMetaContent(html, "twitter:description");
 
-      let authorHandle: string | null = null;
-      let authorName: string | null = null;
-      let authorAvatarUrl: string | null = null;
-      const textParts: string[] = [];
+        let authorHandle: string | null = null;
+        let authorName: string | null = null;
+        let authorAvatarUrl: string | null = null;
+        const textParts: string[] = [];
 
-      if (platform === "linkedin") {
-        for (const block of extractJsonLdBlocks(html)) {
-          const author = block.author as Record<string, unknown> | undefined;
-          if (author && typeof author === "object") {
-            if (typeof author.url === "string" && !authorHandle) {
-              const checked = validateLinkedIn(author.url);
-              if (checked.valid) authorHandle = checked.value;
+        if (platform === "linkedin") {
+          for (const block of extractJsonLdBlocks(html)) {
+            const author = block.author as Record<string, unknown> | undefined;
+            if (author && typeof author === "object") {
+              if (typeof author.url === "string" && !authorHandle) {
+                const checked = validateLinkedIn(author.url);
+                if (checked.valid) authorHandle = checked.value;
+              }
+              if (typeof author.name === "string" && !authorName) {
+                authorName = author.name.trim() || null;
+              }
+              if (!authorAvatarUrl) {
+                const img = extractImageUrlFromJsonLdValue(author.image);
+                if (img && isAllowedAvatarHost(img, "linkedin")) {
+                  authorAvatarUrl = img;
+                }
+              }
             }
-            if (typeof author.name === "string" && !authorName) {
-              authorName = author.name.trim() || null;
-            }
-            if (!authorAvatarUrl) {
-              const img = extractImageUrlFromJsonLdValue(author.image);
-              if (img && isAllowedAvatarHost(img, "linkedin")) {
-                authorAvatarUrl = img;
+            for (const field of ["articleBody", "text", "headline", "description"]) {
+              if (typeof block[field] === "string") {
+                textParts.push(block[field] as string);
               }
             }
           }
-          for (const field of ["articleBody", "text", "headline", "description"]) {
-            if (typeof block[field] === "string") {
-              textParts.push(block[field] as string);
+          if (!authorHandle) {
+            for (const cand of [ogUrl, finalUrl, normalizedUrl]) {
+              const postsMatch = cand.match(
+                /linkedin\.com\/posts\/([a-zA-Z0-9-]+?)(?:_|-(?=activity-))/i,
+              );
+              if (postsMatch) {
+                const checked = validateLinkedIn(postsMatch[1]);
+                if (checked.valid) {
+                  authorHandle = checked.value;
+                  break;
+                }
+              }
+            }
+          }
+          if (!authorName && ogTitle) {
+            const m = ogTitle.match(/^(.+?)\s+on\s+LinkedIn\b/i);
+            if (m) authorName = m[1].trim();
+          }
+        } else {
+          for (const cand of [
+            ogUrl,
+            finalUrl,
+            normalizedUrl,
+            originalNormalizedUrl,
+          ]) {
+            const extracted = extractFacebookHandleFromUrlOrHandle(cand);
+            if (extracted) {
+              authorHandle = extracted;
+              break;
+            }
+          }
+          if (ogTitle) {
+            const cleaned = ogTitle
+              .replace(/\s*\|\s*Facebook\s*$/i, "")
+              .replace(/\s+on\s+Facebook\s*$/i, "")
+              .split(/\s+[-–—]\s+/)[0]
+              .trim();
+            if (cleaned && cleaned.toLowerCase() !== "facebook") {
+              authorName = cleaned;
             }
           }
         }
-        if (!authorHandle) {
-          const postsMatch = ogUrl.match(
-            /linkedin\.com\/posts\/([a-zA-Z0-9-]+?)(?:_|-(?=activity-))/i,
-          );
-          if (postsMatch) {
-            const checked = validateLinkedIn(postsMatch[1]);
-            if (checked.valid) authorHandle = checked.value;
-          }
-        }
-        if (!authorName && ogTitle) {
-          const m = ogTitle.match(/^(.+?)\s+on\s+LinkedIn\b/i);
-          if (m) authorName = m[1].trim();
-        }
-      } else {
-        for (const cand of [ogUrl, finalUrl]) {
-          try {
-            const u = new URL(cand);
-            const idParam = u.searchParams.get("id");
-            if (idParam && /^\d{5,20}$/.test(idParam) && !authorHandle) {
-              authorHandle = `id:${idParam}`;
-            }
-            const postMatch = u.pathname.match(
-              /^\/([a-zA-Z0-9.]{5,50})\/(?:posts|photos|videos)\//i,
-            );
-            if (postMatch && !authorHandle) {
-              const checked = validateFacebook(postMatch[1]);
-              if (checked.valid) authorHandle = checked.value;
-            }
-          } catch {
-            // ignore
-          }
-        }
-        if (ogTitle) {
-          const cleaned = ogTitle
-            .replace(/\s*\|\s*Facebook\s*$/i, "")
-            .replace(/\s+on\s+Facebook\s*$/i, "")
-            .split(/\s+[-–—]\s+/)[0]
-            .trim();
-          if (cleaned && cleaned.toLowerCase() !== "facebook") {
-            authorName = cleaned;
-          }
-        }
-      }
 
-      if (ogTitle) textParts.push(ogTitle);
-      if (ogDesc) textParts.push(ogDesc);
-      const text = textParts.join("\n").trim() || null;
+        if (ogTitle) textParts.push(ogTitle);
+        if (ogDesc) textParts.push(ogDesc);
+        const text = textParts.join("\n").trim() || null;
 
-      if (authorHandle && text) {
-        return {
-          ok: true,
-          platform,
-          authorHandle,
-          authorName,
-          authorAvatarUrl,
-          postRef: `${platform}:${authorHandle}:${Date.now()}`,
-          text,
-        };
+        if (authorHandle && text) {
+          return {
+            ok: true,
+            platform,
+            authorHandle,
+            authorName,
+            authorAvatarUrl,
+            postRef: `${platform}:${authorHandle}:${Date.now()}`,
+            text,
+          };
+        }
+      } catch {
+        // try next UA
       }
-    } catch {
-      // try next UA
     }
+    return null;
+  };
+
+  const directPost = await tryDirectPostFetch(fetcher, CRAWLER_USER_AGENTS);
+  if (directPost) return directPost;
+
+  if (options?.proxyFetcher) {
+    const proxiedPost = await tryDirectPostFetch(options.proxyFetcher, [
+      CRAWLER_USER_AGENTS[0],
+      CRAWLER_USER_AGENTS[1],
+    ]);
+    if (proxiedPost) return proxiedPost;
   }
 
   const label = platform === "facebook" ? "Facebook" : "LinkedIn";

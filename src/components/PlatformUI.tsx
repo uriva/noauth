@@ -63,15 +63,15 @@ export const PLATFORM_META: Record<
   facebook: {
     label: "Facebook",
     shortLabel: "FB",
-    bioLocation: "Facebook page intro",
-    placeholder: "facebook.com/username",
+    bioLocation: "Facebook bio",
+    placeholder: "username or facebook.com/username",
     postPlaceholder: "https://www.facebook.com/share/p/... or .../posts/...",
   },
   linkedin: {
     label: "LinkedIn",
     shortLabel: "IN",
     bioLocation: "LinkedIn About section",
-    placeholder: "linkedin.com/in/your-name",
+    placeholder: "username or linkedin.com/in/username",
     postPlaceholder:
       "https://www.linkedin.com/posts/... or https://lnkd.in/...",
   },

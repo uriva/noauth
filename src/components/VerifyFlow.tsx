@@ -5,6 +5,7 @@ import {
   ChevronDown,
   Copy,
   KeyRound,
+  Link2,
   Loader2,
   QrCode,
   RefreshCw,
@@ -12,6 +13,7 @@ import {
   Smartphone,
   Trash2,
   Upload,
+  User,
 } from "lucide-react";
 import {
   formatBioTag,
@@ -63,6 +65,7 @@ export function VerifyFlow({
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorReason, setErrorReason] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [copiedTag, setCopiedTag] = useState(false);
 
@@ -92,6 +95,7 @@ export function VerifyFlow({
     setPostUrl("");
     setUsePostMode(isPostFirstPlatform(next));
     setError(null);
+    setErrorReason(null);
     setNotice(null);
   };
 
@@ -149,6 +153,7 @@ export function VerifyFlow({
   const handleVerify = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setErrorReason(null);
     setNotice(null);
     setBusy(true);
     try {
@@ -174,21 +179,24 @@ export function VerifyFlow({
 
       const data = (await res.json()) as {
         ok?: boolean;
+        reason?: string;
         error?: string;
-        identity?: { display?: string };
+        identity?: { display?: string; source?: "bio" | "post" };
         unified?: UnifiedIdentity;
       };
 
       if (!res.ok || !data.ok || !data.unified) {
         setError(data.error || "Could not verify that profile yet.");
+        setErrorReason(data.reason ?? null);
         return;
       }
 
       onUnifiedChange(data.unified);
       setHandle("");
       setPostUrl("");
+      const verifiedViaPost = data.identity?.source === "post";
       setNotice(
-        usePostMode
+        verifiedViaPost
           ? `Verified ${data.identity?.display || meta.label}! You can delete that temporary post now.`
           : `Verified ${data.identity?.display || meta.label}! Keep the tag in your bio so apps can verify you live.`,
       );
@@ -198,6 +206,7 @@ export function VerifyFlow({
       }
     } catch {
       setError("Network error while checking your profile.");
+      setErrorReason(null);
     } finally {
       setBusy(false);
     }
@@ -246,7 +255,11 @@ export function VerifyFlow({
         <div className="flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-wider font-medium text-neutral-500 dark:text-neutral-400">
             <KeyRound className="w-3.5 h-3.5" />
-            <span>Step 1 · Copy into your bio</span>
+            <span>
+              {usePostMode
+                ? "Step 1 · Copy into a public post"
+                : `Step 1 · Copy into your ${meta.bioLocation}`}
+            </span>
           </span>
           <button
             type="button"
@@ -317,16 +330,74 @@ export function VerifyFlow({
           })}
         </div>
 
+        {/* Clear Bio vs. Public post mode selector */}
+        <div
+          role="tablist"
+          aria-label="Verification method"
+          className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-neutral-100/80 dark:bg-neutral-900/80 border border-neutral-200/80 dark:border-neutral-800"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={!usePostMode}
+            onClick={() => {
+              setUsePostMode(false);
+              setError(null);
+              setErrorReason(null);
+            }}
+            className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+              !usePostMode
+                ? "bg-white dark:bg-[#1a1a1a] text-black dark:text-white shadow-xs"
+                : "text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200"
+            }`}
+          >
+            <User className="w-3.5 h-3.5 shrink-0" />
+            <span>{platform === "linkedin" ? "Bio / About" : "Bio"}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={usePostMode}
+            onClick={() => {
+              setUsePostMode(true);
+              setError(null);
+              setErrorReason(null);
+            }}
+            className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+              usePostMode
+                ? "bg-white dark:bg-[#1a1a1a] text-black dark:text-white shadow-xs"
+                : "text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200"
+            }`}
+          >
+            <Link2 className="w-3.5 h-3.5 shrink-0" />
+            <span>Public post</span>
+            {isPostFirstPlatform(platform) && (
+              <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-neutral-200/80 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 font-medium">
+                Best
+              </span>
+            )}
+          </button>
+        </div>
+
         <form onSubmit={handleVerify} className="space-y-3">
           {!usePostMode ? (
-            <input
-              type="text"
-              value={handle}
-              onChange={(e) => setHandle(e.target.value)}
-              placeholder={meta.placeholder}
-              required
-              className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0d0d0d] border border-neutral-200 dark:border-neutral-800 text-sm text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-600 focus:outline-none focus:border-black dark:focus:border-white transition-colors"
-            />
+            <div className="space-y-2">
+              {(platform === "linkedin" || platform === "facebook") && (
+                <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                  {platform === "linkedin"
+                    ? "Add your tag to your LinkedIn About section (or a public post), then enter your username or profile link."
+                    : "Works for public Facebook pages/profiles. Personal profiles often hide bios — switch to Public post above if Facebook hides yours."}
+                </p>
+              )}
+              <input
+                type="text"
+                value={handle}
+                onChange={(e) => setHandle(e.target.value)}
+                placeholder={meta.placeholder}
+                required
+                className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0d0d0d] border border-neutral-200 dark:border-neutral-800 text-sm text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-600 focus:outline-none focus:border-black dark:focus:border-white transition-colors"
+              />
+            </div>
           ) : (
             <div className="space-y-2">
               <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
@@ -349,9 +420,24 @@ export function VerifyFlow({
           )}
 
           {error && (
-            <p className="text-xs text-rose-600 dark:text-rose-400 leading-relaxed">
-              {error}
-            </p>
+            <div className="space-y-1.5">
+              <p className="text-xs text-rose-600 dark:text-rose-400 leading-relaxed">
+                {error}
+              </p>
+              {!usePostMode && errorReason === "private_or_unavailable" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUsePostMode(true);
+                    setError(null);
+                    setErrorReason(null);
+                  }}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-neutral-900 dark:text-white underline underline-offset-2 cursor-pointer"
+                >
+                  <span>Switch to Public post</span>
+                </button>
+              )}
+            </div>
           )}
 
           {notice && (
@@ -376,27 +462,6 @@ export function VerifyFlow({
                 : `Verify ${meta.label} bio`}
             </span>
           </button>
-
-          <div className="text-center">
-            <button
-              type="button"
-              onClick={() => {
-                setUsePostMode((v) => !v);
-                setError(null);
-              }}
-              className="text-[11px] text-neutral-400 hover:text-neutral-700 dark:text-neutral-500 dark:hover:text-neutral-200 underline underline-offset-2 cursor-pointer"
-            >
-              {usePostMode
-                ? platform === "facebook"
-                  ? "Public Facebook Page? Verify via bio instead"
-                  : platform === "linkedin"
-                    ? "Public LinkedIn? Verify via About instead"
-                    : "Use bio verification instead"
-                : isPostFirstPlatform(platform)
-                  ? "Use quick public post instead (recommended)"
-                  : "Or verify with a public post instead"}
-            </button>
-          </div>
         </form>
       </div>
 

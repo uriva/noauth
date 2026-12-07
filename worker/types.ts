@@ -154,4 +154,7 @@ export interface Env {
   SCRAPECREATORS_API_KEY?: string;
   VAULT_ENCRYPTION_KEY?: string;
   PUBLIC_BASE_URL?: string;
+  DATAIMPULSE_LOGIN?: string;
+  DATAIMPULSE_PASSWORD?: string;
+  DATAIMPULSE_DOMAIN?: string;
 }

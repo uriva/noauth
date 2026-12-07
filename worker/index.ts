@@ -18,6 +18,7 @@ import {
   verifyAndIndexProfile,
   verifyChallengeSignature,
 } from "./lib/identityService";
+import { getProxyFetcherFromEnv } from "./lib/proxyFetch";
 import { parsePlatform } from "./lib/validators";
 import type { Env } from "./types";
 
@@ -90,9 +91,15 @@ const isSameOriginWebRequest = (c: Context<{ Bindings: Env }>): boolean => {
   return false;
 };
 
-export const createApp = (options?: { fetcher?: typeof fetch }) => {
+export const createApp = (options?: {
+  fetcher?: typeof fetch;
+  proxyFetcher?: typeof fetch;
+}) => {
   const fetcher = options?.fetcher ?? fetch;
   const app = new Hono<{ Bindings: Env }>();
+
+  const resolveProxyFetcher = (env: Env): typeof fetch | undefined =>
+    options?.proxyFetcher ?? getProxyFetcherFromEnv(env);
 
   app.use("/api/*", cors());
 
@@ -183,6 +190,7 @@ export const createApp = (options?: { fetcher?: typeof fetch }) => {
       refresh,
       origin: getOrigin(c),
       scrapeCreatorsApiKey: c.env.SCRAPECREATORS_API_KEY,
+      proxyFetcher: resolveProxyFetcher(c.env),
       fetcher,
     });
 
@@ -272,6 +280,7 @@ export const createApp = (options?: { fetcher?: typeof fetch }) => {
       refresh: Boolean(body.refresh),
       origin: getOrigin(c),
       scrapeCreatorsApiKey: c.env.SCRAPECREATORS_API_KEY,
+      proxyFetcher: resolveProxyFetcher(c.env),
       fetcher,
     });
 
@@ -326,6 +335,7 @@ export const createApp = (options?: { fetcher?: typeof fetch }) => {
       postUrl: body.postUrl,
       origin: getOrigin(c),
       scrapeCreatorsApiKey: c.env.SCRAPECREATORS_API_KEY,
+      proxyFetcher: resolveProxyFetcher(c.env),
       fetcher,
     });
 
@@ -498,6 +508,7 @@ export const createApp = (options?: { fetcher?: typeof fetch }) => {
       refresh,
       origin: getOrigin(c),
       scrapeCreatorsApiKey: c.env.SCRAPECREATORS_API_KEY,
+      proxyFetcher: resolveProxyFetcher(c.env),
       fetcher,
     });
     if (!result.ok) return c.json(result, 400);

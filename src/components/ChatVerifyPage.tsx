@@ -69,8 +69,12 @@ const detectPlatformFromInput = (raw: string): Platform | null => {
   const lower = raw.trim().toLowerCase();
   if (/(?:instagram\.com|instagr\.am)\//i.test(lower)) return "instagram";
   if (/(?:x\.com|twitter\.com)\//i.test(lower)) return "twitter";
-  if (/(?:facebook\.com|fb\.com)\//i.test(lower)) return "facebook";
-  if (/linkedin\.com\/in\//i.test(lower)) return "linkedin";
+  if (/(?:facebook\.com|fb\.com)\//i.test(lower) || /^fb\//i.test(lower)) {
+    return "facebook";
+  }
+  if (/linkedin\.com\/in\//i.test(lower) || /^in\//i.test(lower)) {
+    return "linkedin";
+  }
   return null;
 };
 

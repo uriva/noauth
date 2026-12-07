@@ -20,6 +20,7 @@ import {
 import {
   buildProfileUrl,
   formatHandleDisplay,
+  isLikelyPostUrl,
   validateDeveloperEmail,
   validateHandle,
 } from "./validators";
@@ -289,6 +290,7 @@ export const verifyAndIndexProfile = async (
     postUrl?: string;
     origin: string;
     scrapeCreatorsApiKey?: string;
+    proxyFetcher?: typeof fetch;
     fetcher?: typeof fetch;
   },
 ): Promise<VerifyProfileResult> => {
@@ -344,14 +346,36 @@ export const verifyAndIndexProfile = async (
   const bioTag = formatBioTag(normalizedKey, algorithm);
   const now = Date.now();
 
+  // Smart auto-routing: users can paste a username/profile URL OR a post link in either mode.
+  const rawPostInput = params.postUrl?.trim() ?? "";
+  const rawHandleInput = params.handle?.trim() ?? "";
+  let effectivePostUrl = rawPostInput;
+  let effectiveHandle = rawHandleInput;
+
+  if (effectivePostUrl && !isLikelyPostUrl(params.platform, effectivePostUrl)) {
+    const asHandle = validateHandle(params.platform, effectivePostUrl);
+    if (asHandle.valid) {
+      effectiveHandle = effectivePostUrl;
+      effectivePostUrl = "";
+    }
+  } else if (
+    !effectivePostUrl &&
+    effectiveHandle &&
+    isLikelyPostUrl(params.platform, effectiveHandle)
+  ) {
+    effectivePostUrl = effectiveHandle;
+    effectiveHandle = "";
+  }
+
   // Mode A: Public post or comment verification (recommended for FB & LinkedIn, optional for IG & X)
-  if (params.postUrl && params.postUrl.trim()) {
+  if (effectivePostUrl) {
     const post = await fetchSocialPost(
       params.platform,
-      params.postUrl.trim(),
+      effectivePostUrl,
       fetcher,
       {
         scrapeCreatorsApiKey: params.scrapeCreatorsApiKey,
+        proxyFetcher: params.proxyFetcher,
         expectedPublicKey: normalizedKey,
       },
     );
@@ -417,16 +441,16 @@ export const verifyAndIndexProfile = async (
     };
   }
 
-  // Mode B: Direct bio verification
-  if (!params.handle || !params.handle.trim()) {
+  // Mode B: Direct bio / username verification (also checks author-owned recent public posts on LinkedIn & Facebook)
+  if (!effectiveHandle) {
     return {
       ok: false,
       reason: "invalid_handle",
-      error: `Please enter your ${params.platform} profile handle or URL.`,
+      error: `Please enter your ${params.platform} username or profile link.`,
     };
   }
 
-  const handleCheck = validateHandle(params.platform, params.handle);
+  const handleCheck = validateHandle(params.platform, effectiveHandle);
   if (!handleCheck.valid) {
     return {
       ok: false,
@@ -439,7 +463,11 @@ export const verifyAndIndexProfile = async (
     params.platform,
     handleCheck.value,
     fetcher,
-    { scrapeCreatorsApiKey: params.scrapeCreatorsApiKey },
+    {
+      scrapeCreatorsApiKey: params.scrapeCreatorsApiKey,
+      proxyFetcher: params.proxyFetcher,
+      expectedPublicKey: normalizedKey,
+    },
   );
 
   const foundInBio =
@@ -453,8 +481,8 @@ export const verifyAndIndexProfile = async (
         reason: "private_or_unavailable",
         error:
           params.platform === "facebook" || params.platform === "linkedin"
-            ? `Couldn't read ${handleCheck.display}'s public bio (${params.platform} often hides bios from logged-out readers). Switch to "Verify with a public post" below — it takes 10 seconds and you can delete the post right after.`
-            : `Couldn't read ${handleCheck.display} right now. Make sure your account is public and try again — or use the public post option below.`,
+            ? `Couldn't read ${handleCheck.display}'s public bio (${params.platform === "facebook" ? "Facebook hides personal profile bios from logged-out readers" : "LinkedIn often hides bios from logged-out readers"}). Switch to the "Public post" tab above — it takes 10 seconds and you can delete the post right after.`
+            : `Couldn't read ${handleCheck.display} right now. Make sure your account is public and try again — or switch to the "Public post" tab above.`,
       };
     }
 
@@ -573,6 +601,7 @@ export const resolveIdentity = async (
     refresh?: boolean;
     origin: string;
     scrapeCreatorsApiKey?: string;
+    proxyFetcher?: typeof fetch;
     fetcher?: typeof fetch;
   },
 ): Promise<ResolveIdentityResult> => {
@@ -603,7 +632,10 @@ export const resolveIdentity = async (
     params.platform,
     handleCheck.value,
     fetcher,
-    { scrapeCreatorsApiKey: params.scrapeCreatorsApiKey },
+    {
+      scrapeCreatorsApiKey: params.scrapeCreatorsApiKey,
+      proxyFetcher: params.proxyFetcher,
+    },
   );
 
   const candidates = [
@@ -686,6 +718,7 @@ export const verifyChallengeSignature = async (
     refresh?: boolean;
     origin: string;
     scrapeCreatorsApiKey?: string;
+    proxyFetcher?: typeof fetch;
     fetcher?: typeof fetch;
   },
 ): Promise<
@@ -725,6 +758,7 @@ export const verifyChallengeSignature = async (
       refresh: params.refresh,
       origin: params.origin,
       scrapeCreatorsApiKey: params.scrapeCreatorsApiKey,
+      proxyFetcher: params.proxyFetcher,
       fetcher: params.fetcher,
     });
     if (!resolved.ok) {
