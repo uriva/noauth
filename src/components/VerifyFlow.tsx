@@ -105,6 +105,9 @@ export function VerifyFlow({
     createInitialDrafts(startPlatform, initialHandle),
   );
   const [tasks, setTasks] = useState<Partial<Record<TaskKey, TaskStatus>>>({});
+  const [showFormForVerified, setShowFormForVerified] = useState<
+    Partial<Record<Platform, boolean>>
+  >({});
   const [globalNotice, setGlobalNotice] = useState<string | null>(null);
   const [copiedTag, setCopiedTag] = useState(false);
 
@@ -163,6 +166,16 @@ export function VerifyFlow({
   const meta = PLATFORM_META[platform];
   const linkedProfiles = unified?.profiles ?? [];
   const connectedPlatforms = new Set(linkedProfiles.map((p) => p.platform));
+  const platformProfiles = linkedProfiles.filter(
+    (p) => p.platform === platform,
+  );
+  const platformNotice =
+    tasks[`${platform}:post`]?.notice ??
+    tasks[`${platform}:bio`]?.notice ??
+    globalNotice;
+  const isCurrentPlatformVerified = platformProfiles.length > 0;
+  const formOpen =
+    !isCurrentPlatformVerified || Boolean(showFormForVerified[platform]);
 
   const toggleDrawer = (next: "pair" | "unlock" | "backup") => {
     setDrawer((cur) => (cur === next ? "none" : next));
@@ -313,6 +326,7 @@ export function VerifyFlow({
         targetPlatform,
         targetMode === "post" ? { postUrl: "" } : { handle: "" },
       );
+      setShowFormForVerified((prev) => ({ ...prev, [targetPlatform]: false }));
       const verifiedViaPost = data.identity?.source === "post";
       updateTask(taskKey, {
         error: null,
@@ -466,153 +480,201 @@ export function VerifyFlow({
           })}
         </div>
 
-        {/* Clear Bio vs. Public post mode selector (hidden on post-only platforms like Facebook) */}
-        {!postOnly && (
-          <div
-            role="tablist"
-            aria-label="Verification method"
-            className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-neutral-100/80 dark:bg-neutral-900/80 border border-neutral-200/80 dark:border-neutral-800"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={!usePostMode}
-              onClick={() => {
-                updateDraft(platform, { usePostMode: false });
-                setGlobalNotice(null);
-              }}
-              className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-medium transition-all cursor-pointer ${
-                !usePostMode
-                  ? "bg-white dark:bg-[#1a1a1a] text-black dark:text-white shadow-xs"
-                  : "text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200"
-              }`}
-            >
-              {tasks[`${platform}:bio`]?.busy ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-              ) : (
-                <User className="w-3.5 h-3.5 shrink-0" />
-              )}
-              <span>{platform === "linkedin" ? "Bio / About" : "Bio"}</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={usePostMode}
-              onClick={() => {
-                updateDraft(platform, { usePostMode: true });
-                setGlobalNotice(null);
-              }}
-              className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-medium transition-all cursor-pointer ${
-                usePostMode
-                  ? "bg-white dark:bg-[#1a1a1a] text-black dark:text-white shadow-xs"
-                  : "text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200"
-              }`}
-            >
-              {tasks[`${platform}:post`]?.busy ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-              ) : (
-                <Link2 className="w-3.5 h-3.5 shrink-0" />
-              )}
-              <span>Public post</span>
-              {isPostFirstPlatform(platform) && (
-                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-neutral-200/80 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 font-medium">
-                  Best
-                </span>
-              )}
-            </button>
+        {!formOpen ? (
+          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3.5 py-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Check className="w-4 h-4 text-emerald-500 shrink-0" />
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0 text-xs">
+                  {platformProfiles.map((p) => (
+                    <a
+                      key={`${p.platform}:${p.handle}`}
+                      href={p.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-semibold text-neutral-900 dark:text-white hover:underline inline-flex items-center gap-0.5 truncate"
+                    >
+                      <span>{p.display}</span>
+                      <ArrowUpRight className="w-3 h-3 opacity-60 shrink-0" />
+                    </a>
+                  ))}
+                  <span className="text-emerald-700 dark:text-emerald-400">
+                    Verified
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setShowFormForVerified((prev) => ({
+                    ...prev,
+                    [platform]: true,
+                  }))
+                }
+                className="text-[11px] text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white underline underline-offset-2 shrink-0 cursor-pointer"
+              >
+                Add another
+              </button>
+            </div>
+            {platformNotice && (
+              <p className="text-xs text-emerald-700 dark:text-emerald-400 leading-relaxed">
+                {platformNotice}
+              </p>
+            )}
           </div>
-        )}
-
-        <form onSubmit={handleVerify} className="space-y-3">
-          {!usePostMode ? (
-            <div className="space-y-2">
-              {(platform === "linkedin" || platform === "facebook") && (
-                <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                  {platform === "linkedin"
-                    ? "Add your tag to your LinkedIn About section (or a public post), then enter your username or profile link."
-                    : "Works for public Facebook pages/profiles. Personal profiles often hide bios — switch to Public post above if Facebook hides yours."}
-                </p>
-              )}
-              <input
-                type="text"
-                value={handle}
-                onChange={(e) =>
-                  updateDraft(platform, { handle: e.target.value })
-                }
-                placeholder={meta.placeholder}
-                required
-                className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0d0d0d] border border-neutral-200 dark:border-neutral-800 text-sm text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-600 focus:outline-none focus:border-black dark:focus:border-white transition-colors"
-              />
-            </div>
-          ) : (
-            <div className="space-y-2">
-              <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                {platform === "linkedin"
-                  ? "Drop your tag in a quick Public LinkedIn post (or comment on an existing public post), paste the link below, then delete it right after."
-                  : platform === "facebook"
-                    ? "Create a quick Public Facebook post with your tag, tap Share → Copy link, paste it below, and delete it right after."
-                    : `Create a quick Public ${meta.label} post with your tag, paste the link below, then delete it right after.`}
-              </p>
-              <input
-                type="text"
-                inputMode="url"
-                value={postUrl}
-                onChange={(e) =>
-                  updateDraft(platform, { postUrl: e.target.value })
-                }
-                placeholder={meta.postPlaceholder}
-                required
-                className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0d0d0d] border border-neutral-200 dark:border-neutral-800 text-sm text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-600 focus:outline-none focus:border-black dark:focus:border-white transition-colors"
-              />
-            </div>
-          )}
-
-          {error && (
-            <div className="space-y-1.5">
-              <p className="text-xs text-rose-600 dark:text-rose-400 leading-relaxed">
-                {error}
-              </p>
-              {!usePostMode && errorReason === "private_or_unavailable" && (
+        ) : (
+          <>
+            {/* Clear Bio vs. Public post mode selector (hidden on post-only platforms like FB & LinkedIn) */}
+            {!postOnly && (
+              <div
+                role="tablist"
+                aria-label="Verification method"
+                className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-neutral-100/80 dark:bg-neutral-900/80 border border-neutral-200/80 dark:border-neutral-800"
+              >
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={!usePostMode}
+                  onClick={() => {
+                    updateDraft(platform, { usePostMode: false });
+                    setGlobalNotice(null);
+                  }}
+                  className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                    !usePostMode
+                      ? "bg-white dark:bg-[#1a1a1a] text-black dark:text-white shadow-xs"
+                      : "text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200"
+                  }`}
+                >
+                  {tasks[`${platform}:bio`]?.busy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  ) : (
+                    <User className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>Bio</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={usePostMode}
                   onClick={() => {
                     updateDraft(platform, { usePostMode: true });
-                    updateTask(currentTaskKey, {
-                      error: null,
-                      errorReason: null,
-                    });
+                    setGlobalNotice(null);
                   }}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-neutral-900 dark:text-white underline underline-offset-2 cursor-pointer"
+                  className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                    usePostMode
+                      ? "bg-white dark:bg-[#1a1a1a] text-black dark:text-white shadow-xs"
+                      : "text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200"
+                  }`}
                 >
-                  <span>Switch to Public post</span>
+                  {tasks[`${platform}:post`]?.busy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  ) : (
+                    <Link2 className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>Public post</span>
                 </button>
-              )}
-            </div>
-          )}
-
-          {notice && (
-            <p className="text-xs text-emerald-700 dark:text-emerald-400 leading-relaxed">
-              {notice}
-            </p>
-          )}
-
-          <button
-            type="submit"
-            disabled={busy}
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-black text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200 text-sm font-medium transition-colors disabled:opacity-60 cursor-pointer"
-          >
-            {busy ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <ShieldCheck className="w-4 h-4" />
+              </div>
             )}
-            <span>
-              {usePostMode
-                ? `Verify ${meta.label} post`
-                : `Verify ${meta.label} bio`}
-            </span>
-          </button>
-        </form>
+
+            <form onSubmit={handleVerify} className="space-y-3">
+              {!usePostMode ? (
+                <input
+                  type="text"
+                  value={handle}
+                  onChange={(e) =>
+                    updateDraft(platform, { handle: e.target.value })
+                  }
+                  placeholder={meta.placeholder}
+                  required
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0d0d0d] border border-neutral-200 dark:border-neutral-800 text-sm text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-600 focus:outline-none focus:border-black dark:focus:border-white transition-colors"
+                />
+              ) : (
+                <div className="space-y-2">
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                    {platform === "linkedin"
+                      ? "Drop your tag in a quick Public LinkedIn post (or comment on an existing public post), paste the link below, then delete it right after."
+                      : platform === "facebook"
+                        ? "Create a quick Public Facebook post with your tag, tap Share → Copy link, paste it below, and delete it right after."
+                        : `Create a quick Public ${meta.label} post with your tag, paste the link below, then delete it right after.`}
+                  </p>
+                  <input
+                    type="text"
+                    inputMode="url"
+                    value={postUrl}
+                    onChange={(e) =>
+                      updateDraft(platform, { postUrl: e.target.value })
+                    }
+                    placeholder={meta.postPlaceholder}
+                    required
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0d0d0d] border border-neutral-200 dark:border-neutral-800 text-sm text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-600 focus:outline-none focus:border-black dark:focus:border-white transition-colors"
+                  />
+                </div>
+              )}
+
+              {error && (
+                <div className="space-y-1.5">
+                  <p className="text-xs text-rose-600 dark:text-rose-400 leading-relaxed">
+                    {error}
+                  </p>
+                  {!usePostMode && errorReason === "private_or_unavailable" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updateDraft(platform, { usePostMode: true });
+                        updateTask(currentTaskKey, {
+                          error: null,
+                          errorReason: null,
+                        });
+                      }}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-neutral-900 dark:text-white underline underline-offset-2 cursor-pointer"
+                    >
+                      <span>Switch to Public post</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {notice && (
+                <p className="text-xs text-emerald-700 dark:text-emerald-400 leading-relaxed">
+                  {notice}
+                </p>
+              )}
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-black text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200 text-sm font-medium transition-colors disabled:opacity-60 cursor-pointer"
+                >
+                  {busy ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <ShieldCheck className="w-4 h-4" />
+                  )}
+                  <span>
+                    {usePostMode
+                      ? `Verify ${meta.label} post`
+                      : `Verify ${meta.label} bio`}
+                  </span>
+                </button>
+                {isCurrentPlatformVerified && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setShowFormForVerified((prev) => ({
+                        ...prev,
+                        [platform]: false,
+                      }))
+                    }
+                    className="px-3.5 py-2.5 rounded-full border border-neutral-200 dark:border-neutral-800 text-xs font-medium text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white transition-colors cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                )}
+              </div>
+            </form>
+          </>
+        )}
       </div>
 
       {/* Connected profiles list */}

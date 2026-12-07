@@ -12,7 +12,8 @@ export const ALL_PLATFORMS: Platform[] = [
 export const isPostFirstPlatform = (p: Platform): boolean =>
   p === "facebook" || p === "linkedin";
 
-export const isPostOnlyPlatform = (p: Platform): boolean => p === "facebook";
+export const isPostOnlyPlatform = (p: Platform): boolean =>
+  p === "facebook" || p === "linkedin";
 
 export interface PublicLinkedProfile {
   platform: Platform;
