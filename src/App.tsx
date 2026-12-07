@@ -6,6 +6,7 @@ import {
   Github,
   KeyRound,
   Loader2,
+  MessageCircle,
   Moon,
   Search,
   Sun,
@@ -15,10 +16,12 @@ import {
   type StoredPQKeypair,
 } from "./lib/clientCrypto";
 import { AuthPage } from "./components/AuthPage";
+import { ChatVerifyPage } from "./components/ChatVerifyPage";
 import { DeveloperSection } from "./components/DeveloperSection";
 import { LookupPanel } from "./components/LookupPanel";
 import {
   VerifiedIdentityCard,
+  type Platform,
   type UnifiedIdentity,
 } from "./components/PlatformUI";
 import { VerifyFlow } from "./components/VerifyFlow";
@@ -74,10 +77,21 @@ export function App() {
   }, []);
 
   const navigate = (to: string) => {
-    if (window.location.pathname === to) return;
-    window.history.pushState({}, "", to);
-    setPathname(to);
+    const target = new URL(to, window.location.origin);
+    const current = window.location.pathname + window.location.search;
+    const nextFull = target.pathname + target.search;
+    if (current === nextFull) return;
+    window.history.pushState({}, "", nextFull);
+    setPathname(target.pathname);
     window.scrollTo({ top: 0 });
+  };
+
+  const openChatVerify = (platform?: Platform, handle?: string) => {
+    const qs = new URLSearchParams();
+    if (platform) qs.set("platform", platform);
+    if (handle) qs.set("handle", handle);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    navigate(`/verify${suffix}`);
   };
 
   const openSection = (next: ActiveSection) => {
@@ -166,6 +180,35 @@ export function App() {
     );
   }
 
+  const chatCheckMatch = pathname.match(/^\/v\/([A-Za-z0-9_-]{6,32})\/?$/);
+  if (
+    chatCheckMatch ||
+    pathname === "/verify" ||
+    pathname.startsWith("/verify/")
+  ) {
+    return (
+      <ChatVerifyPage
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        checkIdFromRoute={chatCheckMatch ? chatCheckMatch[1] : null}
+        keypair={keypair}
+        unified={unified}
+        onKeypairChange={(kp) => {
+          setKeypair(kp);
+          setUnified(null);
+        }}
+        onUnifiedChange={setUnified}
+        onRefreshUnified={(pk) => {
+          void loadUnifiedForKey(pk);
+        }}
+        onNavigateHome={() => navigate("/")}
+        onNavigateVerify={(query) =>
+          navigate(query ? `/verify?${query}` : "/verify")
+        }
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen flex flex-col bg-white text-[#0a0a0a] dark:bg-[#0a0a0a] dark:text-neutral-100">
       {/* Minimal Crush-style Header */}
@@ -188,6 +231,17 @@ export function App() {
         </a>
 
         <div className="flex items-center gap-1.5">
+          <a
+            href="/verify"
+            onClick={(e) => {
+              e.preventDefault();
+              navigate("/verify");
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200 text-xs font-medium transition-colors"
+          >
+            <MessageCircle className="w-3.5 h-3.5" />
+            <span>Verify chat</span>
+          </a>
           <button
             type="button"
             onClick={() => openSection("developers")}
@@ -334,18 +388,18 @@ export function App() {
                 {[
                   {
                     step: "01",
+                    title: "Spot chat impersonators",
+                    body: "Talking to someone on WhatsApp or DMs? Send a one-time link from /verify to confirm they really own the X, Instagram, Facebook, or LinkedIn profile they claim.",
+                  },
+                  {
+                    step: "02",
                     title: "Stop freemium abuse",
                     body: "Give users free quota without getting abused by fake or disposable emails. Tying sign-in to real social accounts stops throwaway farming without requiring credit cards.",
                   },
                   {
-                    step: "02",
+                    step: "03",
                     title: "Social verification",
                     body: "Let users prove they own an Instagram, X, Facebook, or LinkedIn handle without OAuth apps, API approvals, or platform lock-in.",
-                  },
-                  {
-                    step: "03",
-                    title: "Portable sign-in",
-                    body: "One post-quantum key works across apps with an Authenticator QR backup—no passwords, paywalls, or stored profile data.",
                   },
                 ].map((item) => (
                   <div
@@ -462,7 +516,9 @@ export function App() {
           </section>
         )}
 
-        {section === "lookup" && <LookupPanel />}
+        {section === "lookup" && (
+          <LookupPanel onOpenChatVerify={openChatVerify} />
+        )}
 
         {section === "developers" && <DeveloperSection />}
       </main>

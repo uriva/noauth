@@ -10,6 +10,7 @@ import { base32Encode, computeTotpForStep } from "../worker/lib/totp";
 import type {
   ApiKeyRow,
   AuthenticatorVaultRow,
+  ChatVerificationRow,
   Env,
   IdentityRow,
 } from "../worker/types";
@@ -18,6 +19,7 @@ function createMockD1(): D1Database {
   const identities = new Map<string, IdentityRow>();
   const apiKeys = new Map<string, ApiKeyRow>();
   const vaults = new Map<string, AuthenticatorVaultRow>();
+  const chatChecks = new Map<string, ChatVerificationRow>();
 
   const makeStatement = (sql: string, args: unknown[] = []) => ({
     bind(...nextArgs: unknown[]) {
@@ -60,6 +62,12 @@ function createMockD1(): D1Database {
           if (row.key_hash === hash && row.revoked_at === null) return row as T;
         }
         return null as T;
+      }
+      if (
+        normalized.startsWith("SELECT * FROM chat_verifications WHERE id = ?")
+      ) {
+        const [id] = args as [string];
+        return (chatChecks.get(id) ?? null) as T;
       }
       throw new Error(`Unhandled first() SQL: ${normalized}`);
     },
@@ -227,6 +235,130 @@ function createMockD1(): D1Database {
         const [platform, handle] = args as [string, string];
         const existed = identities.delete(`${platform}:${handle}`);
         return { success: true, meta: { changes: existed ? 1 : 0 } };
+      }
+      if (normalized.startsWith("INSERT INTO chat_verifications")) {
+        if (normalized.includes("'request', 'pending'")) {
+          const [
+            id,
+            expectedPlatform,
+            expectedHandle,
+            context,
+            challenge,
+            createdAt,
+            expiresAt,
+          ] = args as [
+            string,
+            ChatVerificationRow["expected_platform"],
+            string | null,
+            string | null,
+            string,
+            number,
+            number,
+          ];
+          chatChecks.set(id, {
+            id,
+            mode: "request",
+            status: "pending",
+            expected_platform: expectedPlatform,
+            expected_handle: expectedHandle,
+            context,
+            challenge,
+            verified_public_key: null,
+            verified_algorithm: null,
+            verified_platform: null,
+            verified_handle: null,
+            verified_profiles_json: null,
+            signature: null,
+            created_at: createdAt,
+            expires_at: expiresAt,
+            verified_at: null,
+          });
+          return { success: true, meta: { changes: 1 } };
+        }
+        const [
+          id,
+          expectedPlatform,
+          expectedHandle,
+          context,
+          challenge,
+          verifiedPublicKey,
+          verifiedAlgorithm,
+          verifiedPlatform,
+          verifiedHandle,
+          verifiedProfilesJson,
+          signature,
+          createdAt,
+          expiresAt,
+          verifiedAt,
+        ] = args as [
+          string,
+          ChatVerificationRow["expected_platform"],
+          string,
+          string | null,
+          string,
+          string,
+          ChatVerificationRow["verified_algorithm"],
+          ChatVerificationRow["verified_platform"],
+          string,
+          string,
+          string,
+          number,
+          number,
+          number,
+        ];
+        chatChecks.set(id, {
+          id,
+          mode: "proof",
+          status: "verified",
+          expected_platform: expectedPlatform,
+          expected_handle: expectedHandle,
+          context,
+          challenge,
+          verified_public_key: verifiedPublicKey,
+          verified_algorithm: verifiedAlgorithm,
+          verified_platform: verifiedPlatform,
+          verified_handle: verifiedHandle,
+          verified_profiles_json: verifiedProfilesJson,
+          signature,
+          created_at: createdAt,
+          expires_at: expiresAt,
+          verified_at: verifiedAt,
+        });
+        return { success: true, meta: { changes: 1 } };
+      }
+      if (normalized.startsWith("UPDATE chat_verifications SET status = 'verified'")) {
+        const [
+          verifiedPublicKey,
+          verifiedAlgorithm,
+          verifiedPlatform,
+          verifiedHandle,
+          verifiedProfilesJson,
+          signature,
+          verifiedAt,
+          id,
+        ] = args as [
+          string,
+          ChatVerificationRow["verified_algorithm"],
+          ChatVerificationRow["verified_platform"],
+          string,
+          string,
+          string,
+          number,
+          string,
+        ];
+        const row = chatChecks.get(id);
+        if (row && row.status === "pending") {
+          row.status = "verified";
+          row.verified_public_key = verifiedPublicKey;
+          row.verified_algorithm = verifiedAlgorithm;
+          row.verified_platform = verifiedPlatform;
+          row.verified_handle = verifiedHandle;
+          row.verified_profiles_json = verifiedProfilesJson;
+          row.signature = signature;
+          row.verified_at = verifiedAt;
+          return { success: true, meta: { changes: 1 } };
+        }
+        return { success: true, meta: { changes: 0 } };
       }
       throw new Error(`Unhandled run() SQL: ${normalized}`);
     },
@@ -513,5 +645,205 @@ describe("NoAuth Post-Quantum Worker API & Authenticator Vault", () => {
     };
     expect(refreshed.found).toBe(false);
     expect(refreshed.authenticated).toBe(false);
+  });
+
+  it("supports peer-to-peer chat verification links, blocks impersonators, and supports self-issued proof links", async () => {
+    const db = createMockD1();
+    const env: Env = {
+      DB: db,
+      PUBLIC_BASE_URL: "https://noauth.uriv.me",
+      VAULT_ENCRYPTION_KEY: "test-vault-master-secret",
+    };
+
+    const realOwner = await makePQKeypair();
+    const impostor = await makePQKeypair();
+    const bioTag = formatBioTag(realOwner.keyId, "ml-dsa-65+ed25519");
+
+    const mockFetcher: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("api.fxtwitter.com/barakravid")) {
+        return new Response(
+          JSON.stringify({
+            user: { name: "Barak Ravid", description: `Journalist · ${bioTag}` },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("", { status: 404 });
+    };
+
+    const app = createApp({ fetcher: mockFetcher });
+
+    // Real owner verifies their X profile first
+    const verifyProfileRes = await app.request(
+      "https://noauth.uriv.me/api/web/verify-profile",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          platform: "twitter",
+          handle: "@BarakRavid",
+          publicKey: realOwner.keyId,
+          fullPublicKey: realOwner.fullPublicKey,
+        }),
+      },
+      env,
+    );
+    expect(verifyProfileRes.status).toBe(200);
+
+    // 1. Non-techy user creates a chat verification link for @BarakRavid
+    const createRes = await app.request(
+      "https://noauth.uriv.me/api/web/checks",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          platform: "twitter",
+          handle: "@BarakRavid",
+          context: "Abir on WhatsApp",
+        }),
+      },
+      env,
+    );
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as {
+      ok: boolean;
+      check: {
+        id: string;
+        status: string;
+        shareUrl: string;
+        challenge: string;
+        expectedDisplay: string;
+        profileAlreadyOnNoAuth: boolean;
+      };
+    };
+    expect(created.ok).toBe(true);
+    expect(created.check.status).toBe("pending");
+    expect(created.check.shareUrl).toBe(
+      `https://noauth.uriv.me/v/${created.check.id}`,
+    );
+    expect(created.check.expectedDisplay).toBe("@barakravid");
+    expect(created.check.profileAlreadyOnNoAuth).toBe(true);
+
+    // 2. Impostor signs the challenge with a different key -> rejected!
+    const impostorSig = await impostor.sign(created.check.challenge);
+    const impostorRes = await app.request(
+      `https://noauth.uriv.me/api/web/checks/${created.check.id}/prove`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          publicKey: impostor.keyId,
+          fullPublicKey: impostor.fullPublicKey,
+          signature: impostorSig,
+        }),
+      },
+      env,
+    );
+    expect(impostorRes.status).toBe(400);
+
+    // 3. Real owner signs the challenge -> succeeds and flips status to verified!
+    const ownerSig = await realOwner.sign(created.check.challenge);
+    const proveRes = await app.request(
+      `https://noauth.uriv.me/api/web/checks/${created.check.id}/prove`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          publicKey: realOwner.keyId,
+          fullPublicKey: realOwner.fullPublicKey,
+          signature: ownerSig,
+        }),
+      },
+      env,
+    );
+    expect(proveRes.status).toBe(200);
+    const proved = (await proveRes.json()) as {
+      ok: boolean;
+      check: {
+        status: string;
+        verifiedDisplay: string;
+        verifiedPublicKey: string;
+        postQuantum: boolean;
+      };
+    };
+    expect(proved.check.status).toBe("verified");
+    expect(proved.check.verifiedDisplay).toBe("@barakravid");
+    expect(proved.check.verifiedPublicKey).toBe(realOwner.keyId);
+    expect(proved.check.postQuantum).toBe(true);
+
+    // 4. Polling GET /api/web/checks/:id shows verified to the checker
+    const pollRes = await app.request(
+      `https://noauth.uriv.me/api/web/checks/${created.check.id}`,
+      {},
+      env,
+    );
+    expect(pollRes.status).toBe(200);
+    const polled = (await pollRes.json()) as {
+      ok: boolean;
+      check: { status: string; verifiedDisplay: string };
+    };
+    expect(polled.check.status).toBe("verified");
+    expect(polled.check.verifiedDisplay).toBe("@barakravid");
+
+    // 5. Re-proving an already completed check returns 409
+    const replayProveRes = await app.request(
+      `https://noauth.uriv.me/api/web/checks/${created.check.id}/prove`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          publicKey: realOwner.keyId,
+          fullPublicKey: realOwner.fullPublicKey,
+          signature: ownerSig,
+        }),
+      },
+      env,
+    );
+    expect(replayProveRes.status).toBe(409);
+
+    // 6. Self-issued "Prove it's me" link works and can be opened by non-techy recipient
+    const ts = Date.now();
+    const note = "Hey Abir, this is really me on WhatsApp";
+    const proofChallenge = [
+      "NoAuth identity proof",
+      "profile: twitter:barakravid",
+      `note: ${note}`,
+      `timestamp: ${ts}`,
+    ].join("\n");
+    const proofSig = await realOwner.sign(proofChallenge);
+
+    const proofRes = await app.request(
+      "https://noauth.uriv.me/api/web/checks/proof",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          publicKey: realOwner.keyId,
+          fullPublicKey: realOwner.fullPublicKey,
+          platform: "twitter",
+          handle: "barakravid",
+          context: note,
+          timestamp: ts,
+          signature: proofSig,
+        }),
+      },
+      env,
+    );
+    expect(proofRes.status).toBe(201);
+    const proofData = (await proofRes.json()) as {
+      ok: boolean;
+      check: { id: string; mode: string; status: string; context: string };
+    };
+    expect(proofData.check.mode).toBe("proof");
+    expect(proofData.check.status).toBe("verified");
+    expect(proofData.check.context).toBe(note);
+
+    const openProofRes = await app.request(
+      `https://noauth.uriv.me/api/web/checks/${proofData.check.id}`,
+      {},
+      env,
+    );
+    expect(openProofRes.status).toBe(200);
   });
 });

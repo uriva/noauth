@@ -15,6 +15,7 @@ NoAuth turns your existing **Instagram, X/Twitter, Facebook, or LinkedIn** bio (
 
 ## Use cases
 
+- **Verify who you're talking to on WhatsApp or DMs (`/verify`):** Anyone (zero technical knowledge needed) can open [https://noauth.uriv.me/verify](https://noauth.uriv.me/verify), enter the Instagram, X, Facebook, or LinkedIn profile someone claims to own, and send them a one-time WhatsApp link (`/v/:id`). Only the real owner of that profile can confirm it, and the checker's screen updates live.
 - **Prevent abuse of freemium services:** Give users a free tier or free quota without getting abused by fake and disposable emails. Tying accounts to real social profiles (Instagram, X/Twitter, Facebook, or LinkedIn) makes farming free quotas far harder than spinning up throwaway email addresses—without requiring credit cards or phone numbers.
 - **Verify social handles without OAuth gatekeepers:** Let users prove they own an Instagram, X/Twitter, Facebook, or LinkedIn profile (for apps like [Crush](https://crush.uriv.me), creator tools, or peer-to-peer networks) without applying for OAuth apps, paying for API tiers, or relying on centralized login providers.
 - **Portable, passwordless sign-in:** Users link one or more social handles under a single post-quantum key and sign in anywhere with one click or their Authenticator app—no passwords, vendor lock-in, or stored profile data.

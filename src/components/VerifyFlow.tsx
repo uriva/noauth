@@ -42,6 +42,8 @@ export function VerifyFlow({
   onUnifiedChange,
   onRefreshUnified,
   compact = false,
+  initialPlatform,
+  initialHandle,
 }: {
   keypair: StoredPQKeypair;
   unified: UnifiedIdentity | null;
@@ -49,11 +51,16 @@ export function VerifyFlow({
   onUnifiedChange: (next: UnifiedIdentity) => void;
   onRefreshUnified?: (publicKey: string) => void;
   compact?: boolean;
+  initialPlatform?: Platform;
+  initialHandle?: string;
 }) {
-  const [platform, setPlatform] = useState<Platform>("twitter");
-  const [handle, setHandle] = useState("");
+  const startPlatform = initialPlatform ?? "twitter";
+  const [platform, setPlatform] = useState<Platform>(startPlatform);
+  const [handle, setHandle] = useState(initialHandle ?? "");
   const [postUrl, setPostUrl] = useState("");
-  const [usePostMode, setUsePostMode] = useState(false);
+  const [usePostMode, setUsePostMode] = useState(
+    isPostFirstPlatform(startPlatform),
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);

@@ -1,4 +1,5 @@
 import {
+  base64UrlEncode,
   extractBioKeysFromText,
   formatBioTag,
   generateApiKey,
@@ -25,9 +26,11 @@ import {
 import type {
   ApiKeyRow,
   AuthenticatorVaultRow,
+  ChatVerificationRow,
   IdentityRow,
   KeyAlgorithm,
   Platform,
+  PublicChatVerification,
   PublicIdentityResponse,
   PublicLinkedProfile,
   UnifiedKeyIdentityResponse,
@@ -38,6 +41,8 @@ const BIO_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const SIGNED_ACTION_MAX_SKEW_MS = 5 * 60 * 1000; // 5 minutes
 const TOTP_MAX_FAILED_ATTEMPTS = 5;
 const TOTP_LOCKOUT_MS = 15 * 60 * 1000; // 15 minutes
+const CHAT_REQUEST_TTL_MS = 30 * 60 * 1000; // 30 minutes
+const CHAT_PROOF_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
 const normalizeAlgorithm = (raw: string | null | undefined): KeyAlgorithm =>
   raw === "ed25519" ? "ed25519" : "ml-dsa-65+ed25519";
@@ -1113,4 +1118,599 @@ export const unlinkSignedIdentity = async (
     .run();
 
   return { ok: true, removed: (res.meta?.changes ?? 0) > 0 };
+};
+
+// =============================================================================
+// Peer-to-Peer Chat Identity Verification (WhatsApp / DM Anti-Impersonation)
+// =============================================================================
+
+const generateChatVerificationId = (): string => {
+  const bytes = new Uint8Array(9);
+  crypto.getRandomValues(bytes);
+  return base64UrlEncode(bytes);
+};
+
+export const sanitizeChatContext = (
+  raw: string | null | undefined,
+): string | null => {
+  if (!raw) return null;
+  const cleaned = raw.replace(/\s+/g, " ").trim().slice(0, 120);
+  return cleaned || null;
+};
+
+export const buildChatRequestChallenge = (params: {
+  id: string;
+  platform: Platform | null;
+  handle: string | null;
+  context: string | null;
+  issuedAt: number;
+}): string => {
+  const lines = [
+    "NoAuth chat verification",
+    `id: ${params.id}`,
+    `profile: ${params.platform && params.handle ? `${params.platform}:${params.handle}` : "any"}`,
+  ];
+  if (params.context) {
+    lines.push(`requester: ${params.context}`);
+  }
+  lines.push(`issuedAt: ${new Date(params.issuedAt).toISOString()}`);
+  return lines.join("\n");
+};
+
+export const buildChatProofChallenge = (params: {
+  platform: Platform;
+  handle: string;
+  context: string | null;
+  timestamp: number;
+}): string => {
+  const lines = [
+    "NoAuth identity proof",
+    `profile: ${params.platform}:${params.handle}`,
+  ];
+  if (params.context) {
+    lines.push(`note: ${params.context}`);
+  }
+  lines.push(`timestamp: ${params.timestamp}`);
+  return lines.join("\n");
+};
+
+const parseVerifiedProfilesJson = (
+  raw: string | null | undefined,
+): PublicLinkedProfile[] => {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as PublicLinkedProfile[]) : [];
+  } catch {
+    return [];
+  }
+};
+
+const lookupExpectedProfileHints = async (
+  db: D1Database,
+  platform: Platform | null,
+  handle: string | null,
+): Promise<{ alreadyOnNoAuth: boolean; hasAuthenticator: boolean }> => {
+  if (!platform || !handle) {
+    return { alreadyOnNoAuth: false, hasAuthenticator: false };
+  }
+  const existing = await db
+    .prepare(`SELECT * FROM identities WHERE platform = ? AND handle = ?`)
+    .bind(platform, handle)
+    .first<IdentityRow>();
+  if (!existing) {
+    return { alreadyOnNoAuth: false, hasAuthenticator: false };
+  }
+  const vault = await loadVaultByPublicKey(db, existing.public_key);
+  return { alreadyOnNoAuth: true, hasAuthenticator: Boolean(vault) };
+};
+
+const chatRowToPublic = (
+  row: ChatVerificationRow,
+  origin: string,
+  hints: { alreadyOnNoAuth: boolean; hasAuthenticator: boolean },
+  now: number,
+): PublicChatVerification => {
+  const isExpiredRequest =
+    row.mode === "request" && row.status === "pending" && now > row.expires_at;
+  const effectiveStatus = isExpiredRequest ? "expired" : row.status;
+  const verifiedAlgorithm = row.verified_algorithm
+    ? normalizeAlgorithm(row.verified_algorithm)
+    : null;
+  const verifiedProfiles = parseVerifiedProfilesJson(row.verified_profiles_json);
+
+  return {
+    id: row.id,
+    mode: row.mode,
+    status: effectiveStatus,
+    shareUrl: `${origin}/v/${row.id}`,
+    expectedPlatform: row.expected_platform,
+    expectedHandle: row.expected_handle,
+    expectedDisplay:
+      row.expected_platform && row.expected_handle
+        ? formatHandleDisplay(row.expected_platform, row.expected_handle)
+        : null,
+    expectedUrl:
+      row.expected_platform && row.expected_handle
+        ? buildProfileUrl(row.expected_platform, row.expected_handle)
+        : null,
+    context: row.context,
+    challenge: row.challenge,
+    profileAlreadyOnNoAuth: hints.alreadyOnNoAuth,
+    profileHasAuthenticator: hints.hasAuthenticator,
+    verifiedPublicKey: row.verified_public_key,
+    verifiedAlgorithm,
+    postQuantum: verifiedAlgorithm === "ml-dsa-65+ed25519",
+    verifiedPlatform: row.verified_platform,
+    verifiedHandle: row.verified_handle,
+    verifiedDisplay:
+      row.verified_platform && row.verified_handle
+        ? formatHandleDisplay(row.verified_platform, row.verified_handle)
+        : null,
+    verifiedUrl:
+      row.verified_platform && row.verified_handle
+        ? buildProfileUrl(row.verified_platform, row.verified_handle)
+        : null,
+    verifiedProfiles,
+    createdAt: row.created_at,
+    expiresAt: row.expires_at,
+    verifiedAt: row.verified_at,
+    isStaleProof: row.mode === "proof" && now > row.expires_at,
+  };
+};
+
+export const createChatVerificationRequest = async (
+  db: D1Database,
+  params: {
+    platform?: Platform;
+    handle?: string;
+    context?: string;
+    origin: string;
+  },
+): Promise<
+  | { ok: true; check: PublicChatVerification }
+  | { ok: false; error: string }
+> => {
+  let expectedPlatform: Platform | null = null;
+  let expectedHandle: string | null = null;
+
+  if (params.handle && params.handle.trim()) {
+    if (!params.platform) {
+      return {
+        ok: false,
+        error: "Choose Instagram, X, Facebook, or LinkedIn for that profile.",
+      };
+    }
+    const check = validateHandle(params.platform, params.handle);
+    if (!check.valid) {
+      return { ok: false, error: check.error };
+    }
+    expectedPlatform = check.platform;
+    expectedHandle = check.value;
+  }
+
+  const context = sanitizeChatContext(params.context);
+  const now = Date.now();
+  const expiresAt = now + CHAT_REQUEST_TTL_MS;
+  const id = generateChatVerificationId();
+  const challenge = buildChatRequestChallenge({
+    id,
+    platform: expectedPlatform,
+    handle: expectedHandle,
+    context,
+    issuedAt: now,
+  });
+
+  await db
+    .prepare(
+      `INSERT INTO chat_verifications (
+         id, mode, status, expected_platform, expected_handle, context, challenge,
+         verified_public_key, verified_algorithm, verified_platform, verified_handle,
+         verified_profiles_json, signature, created_at, expires_at, verified_at
+       ) VALUES (?, 'request', 'pending', ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, NULL)`,
+    )
+    .bind(
+      id,
+      expectedPlatform,
+      expectedHandle,
+      context,
+      challenge,
+      now,
+      expiresAt,
+    )
+    .run();
+
+  const row: ChatVerificationRow = {
+    id,
+    mode: "request",
+    status: "pending",
+    expected_platform: expectedPlatform,
+    expected_handle: expectedHandle,
+    context,
+    challenge,
+    verified_public_key: null,
+    verified_algorithm: null,
+    verified_platform: null,
+    verified_handle: null,
+    verified_profiles_json: null,
+    signature: null,
+    created_at: now,
+    expires_at: expiresAt,
+    verified_at: null,
+  };
+
+  const hints = await lookupExpectedProfileHints(
+    db,
+    expectedPlatform,
+    expectedHandle,
+  );
+  return {
+    ok: true,
+    check: chatRowToPublic(row, params.origin, hints, now),
+  };
+};
+
+export const getChatVerificationById = async (
+  db: D1Database,
+  params: { id: string; origin: string },
+): Promise<
+  | { ok: true; check: PublicChatVerification }
+  | { ok: false; error: string; status: 400 | 404 }
+> => {
+  const id = params.id.trim();
+  if (!/^[A-Za-z0-9_-]{6,32}$/.test(id)) {
+    return { ok: false, error: "Invalid verification link.", status: 400 };
+  }
+
+  const row = await db
+    .prepare(`SELECT * FROM chat_verifications WHERE id = ?`)
+    .bind(id)
+    .first<ChatVerificationRow>();
+
+  if (!row) {
+    return {
+      ok: false,
+      error: "Verification link not found or expired.",
+      status: 404,
+    };
+  }
+
+  const hints = await lookupExpectedProfileHints(
+    db,
+    row.expected_platform,
+    row.expected_handle,
+  );
+  return {
+    ok: true,
+    check: chatRowToPublic(row, params.origin, hints, Date.now()),
+  };
+};
+
+export const proveChatVerificationRequest = async (
+  db: D1Database,
+  params: {
+    id: string;
+    publicKey: string;
+    fullPublicKey?: string;
+    platform?: Platform;
+    handle?: string;
+    signature: string;
+    origin: string;
+    scrapeCreatorsApiKey?: string;
+    fetcher?: typeof fetch;
+  },
+): Promise<
+  | { ok: true; check: PublicChatVerification }
+  | { ok: false; error: string; status: 400 | 404 | 409 | 410 }
+> => {
+  const id = params.id.trim();
+  if (!/^[A-Za-z0-9_-]{6,32}$/.test(id)) {
+    return { ok: false, error: "Invalid verification link.", status: 400 };
+  }
+
+  const row = await db
+    .prepare(`SELECT * FROM chat_verifications WHERE id = ?`)
+    .bind(id)
+    .first<ChatVerificationRow>();
+
+  if (!row || row.mode !== "request") {
+    return {
+      ok: false,
+      error: "Verification request not found.",
+      status: 404,
+    };
+  }
+
+  const now = Date.now();
+  if (row.status === "verified") {
+    return {
+      ok: false,
+      error: "This verification request has already been completed.",
+      status: 409,
+    };
+  }
+  if (now > row.expires_at) {
+    return {
+      ok: false,
+      error:
+        "This verification link has expired. Ask the person you're chatting with to create a fresh one.",
+      status: 410,
+    };
+  }
+
+  const normalizedKey = normalizePublicKeyInput(params.publicKey);
+  if (!normalizedKey) {
+    return { ok: false, error: "Invalid public key.", status: 400 };
+  }
+
+  const keyRows = await loadRowsByPublicKey(db, normalizedKey);
+  const vault = await loadVaultByPublicKey(db, normalizedKey);
+  const storedFullKey =
+    keyRows.find((r) => r.full_public_key)?.full_public_key ??
+    vault?.full_public_key ??
+    null;
+
+  const isHybridSig = params.signature.trim().startsWith("pq1:");
+  const algorithm: KeyAlgorithm =
+    (keyRows[0] ? normalizeAlgorithm(keyRows[0].algorithm) : undefined) ??
+    (isHybridSig || params.fullPublicKey ? "ml-dsa-65+ed25519" : "ed25519");
+  const effectiveFullKey = params.fullPublicKey?.trim() || storedFullKey;
+
+  const sigOk = await verifyNoAuthSignature({
+    publicKey: normalizedKey,
+    algorithm,
+    fullPublicKey: effectiveFullKey,
+    message: row.challenge,
+    signature: params.signature,
+  });
+  if (!sigOk) {
+    return {
+      ok: false,
+      error: "Cryptographic signature verification failed.",
+      status: 400,
+    };
+  }
+
+  let verifiedPlatform: Platform;
+  let verifiedHandle: string;
+  let linkedProfiles: PublicLinkedProfile[];
+
+  if (row.expected_platform && row.expected_handle) {
+    const resolved = await resolveIdentity(db, {
+      platform: row.expected_platform,
+      rawHandle: row.expected_handle,
+      refresh: false,
+      origin: params.origin,
+      scrapeCreatorsApiKey: params.scrapeCreatorsApiKey,
+      fetcher: params.fetcher,
+    });
+    const expectedDisplay = formatHandleDisplay(
+      row.expected_platform,
+      row.expected_handle,
+    );
+    if (!resolved.ok || !resolved.found) {
+      return {
+        ok: false,
+        error: `We couldn't find a verified NoAuth link for ${expectedDisplay} yet. Add your tag to ${expectedDisplay}'s bio or a quick post first, then confirm.`,
+        status: 400,
+      };
+    }
+    if (resolved.publicKey !== normalizedKey) {
+      return {
+        ok: false,
+        error: `This device's key doesn't match ${expectedDisplay}. Unlock ${expectedDisplay} with your Authenticator app or verify ${expectedDisplay} on this device first.`,
+        status: 400,
+      };
+    }
+    verifiedPlatform = resolved.platform;
+    verifiedHandle = resolved.handle;
+    linkedProfiles = resolved.linkedProfiles;
+  } else {
+    if (keyRows.length === 0) {
+      return {
+        ok: false,
+        error:
+          "Verify at least one social profile on this device before confirming.",
+        status: 400,
+      };
+    }
+    let chosen = keyRows[0];
+    if (params.platform && params.handle) {
+      const check = validateHandle(params.platform, params.handle);
+      if (check.valid) {
+        const match = keyRows.find(
+          (r) => r.platform === check.platform && r.handle === check.value,
+        );
+        if (match) chosen = match;
+      }
+    }
+    verifiedPlatform = chosen.platform;
+    verifiedHandle = chosen.handle;
+    linkedProfiles = keyRows.map(rowToPublicLinkedProfile);
+  }
+
+  const profilesJson = JSON.stringify(linkedProfiles);
+  await db
+    .prepare(
+      `UPDATE chat_verifications
+       SET status = 'verified',
+           verified_public_key = ?,
+           verified_algorithm = ?,
+           verified_platform = ?,
+           verified_handle = ?,
+           verified_profiles_json = ?,
+           signature = ?,
+           verified_at = ?
+       WHERE id = ? AND status = 'pending'`,
+    )
+    .bind(
+      normalizedKey,
+      algorithm,
+      verifiedPlatform,
+      verifiedHandle,
+      profilesJson,
+      params.signature.trim(),
+      now,
+      id,
+    )
+    .run();
+
+  const updated: ChatVerificationRow = {
+    ...row,
+    status: "verified",
+    verified_public_key: normalizedKey,
+    verified_algorithm: algorithm,
+    verified_platform: verifiedPlatform,
+    verified_handle: verifiedHandle,
+    verified_profiles_json: profilesJson,
+    signature: params.signature.trim(),
+    verified_at: now,
+  };
+
+  return {
+    ok: true,
+    check: chatRowToPublic(
+      updated,
+      params.origin,
+      { alreadyOnNoAuth: true, hasAuthenticator: Boolean(vault) },
+      now,
+    ),
+  };
+};
+
+export const createChatProofLink = async (
+  db: D1Database,
+  params: {
+    publicKey: string;
+    fullPublicKey?: string;
+    platform: Platform;
+    handle: string;
+    context?: string;
+    timestamp: number;
+    signature: string;
+    origin: string;
+    scrapeCreatorsApiKey?: string;
+    fetcher?: typeof fetch;
+  },
+): Promise<
+  | { ok: true; check: PublicChatVerification }
+  | { ok: false; error: string }
+> => {
+  const normalizedKey = normalizePublicKeyInput(params.publicKey);
+  if (!normalizedKey) {
+    return { ok: false, error: "Invalid public key." };
+  }
+
+  const handleCheck = validateHandle(params.platform, params.handle);
+  if (!handleCheck.valid) {
+    return { ok: false, error: handleCheck.error };
+  }
+
+  const now = Date.now();
+  if (
+    !Number.isFinite(params.timestamp) ||
+    Math.abs(now - params.timestamp) > SIGNED_ACTION_MAX_SKEW_MS
+  ) {
+    return { ok: false, error: "Proof timestamp expired. Please try again." };
+  }
+
+  const context = sanitizeChatContext(params.context);
+  const challenge = buildChatProofChallenge({
+    platform: handleCheck.platform,
+    handle: handleCheck.value,
+    context,
+    timestamp: params.timestamp,
+  });
+
+  const resolved = await resolveIdentity(db, {
+    platform: handleCheck.platform,
+    rawHandle: handleCheck.value,
+    refresh: false,
+    origin: params.origin,
+    scrapeCreatorsApiKey: params.scrapeCreatorsApiKey,
+    fetcher: params.fetcher,
+  });
+  if (!resolved.ok || !resolved.found || resolved.publicKey !== normalizedKey) {
+    return {
+      ok: false,
+      error: `Your key isn't verified for ${handleCheck.display} yet. Verify your profile first.`,
+    };
+  }
+
+  const vault = await loadVaultByPublicKey(db, normalizedKey);
+  const effectiveFullKey =
+    params.fullPublicKey?.trim() ||
+    resolved.fullPublicKey ||
+    vault?.full_public_key ||
+    null;
+
+  const sigOk = await verifyNoAuthSignature({
+    publicKey: normalizedKey,
+    algorithm: resolved.algorithm,
+    fullPublicKey: effectiveFullKey,
+    message: challenge,
+    signature: params.signature,
+  });
+  if (!sigOk) {
+    return { ok: false, error: "Invalid signature for identity proof." };
+  }
+
+  const id = generateChatVerificationId();
+  const expiresAt = now + CHAT_PROOF_TTL_MS;
+  const profilesJson = JSON.stringify(resolved.linkedProfiles);
+
+  await db
+    .prepare(
+      `INSERT INTO chat_verifications (
+         id, mode, status, expected_platform, expected_handle, context, challenge,
+         verified_public_key, verified_algorithm, verified_platform, verified_handle,
+         verified_profiles_json, signature, created_at, expires_at, verified_at
+       ) VALUES (?, 'proof', 'verified', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .bind(
+      id,
+      resolved.platform,
+      resolved.handle,
+      context,
+      challenge,
+      normalizedKey,
+      resolved.algorithm,
+      resolved.platform,
+      resolved.handle,
+      profilesJson,
+      params.signature.trim(),
+      now,
+      expiresAt,
+      now,
+    )
+    .run();
+
+  const row: ChatVerificationRow = {
+    id,
+    mode: "proof",
+    status: "verified",
+    expected_platform: resolved.platform,
+    expected_handle: resolved.handle,
+    context,
+    challenge,
+    verified_public_key: normalizedKey,
+    verified_algorithm: resolved.algorithm,
+    verified_platform: resolved.platform,
+    verified_handle: resolved.handle,
+    verified_profiles_json: profilesJson,
+    signature: params.signature.trim(),
+    created_at: now,
+    expires_at: expiresAt,
+    verified_at: now,
+  };
+
+  return {
+    ok: true,
+    check: chatRowToPublic(
+      row,
+      params.origin,
+      { alreadyOnNoAuth: true, hasAuthenticator: Boolean(vault) },
+      now,
+    ),
+  };
 };

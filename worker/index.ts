@@ -4,9 +4,13 @@ import { normalizePublicKeyInput } from "./lib/crypto";
 import {
   authenticateApiKey,
   buildUnifiedKeyResponse,
+  createChatProofLink,
+  createChatVerificationRequest,
   enrollAuthenticatorVault,
+  getChatVerificationById,
   loadRowsByPublicKey,
   loadVaultByPublicKey,
+  proveChatVerificationRequest,
   registerDeveloperApiKey,
   resolveIdentity,
   unlinkSignedIdentity,
@@ -543,6 +547,160 @@ export const createApp = (options?: { fetcher?: typeof fetch }) => {
       signature: body.signature,
     });
     if (!result.ok) return c.json(result, 400);
+    return c.json(result);
+  });
+
+  // ===========================================================================
+  // Peer-to-Peer Chat Identity Verification (WhatsApp / DM Anti-Impersonation)
+  // ===========================================================================
+
+  app.post("/api/web/checks", async (c) => {
+    const body = await c.req
+      .json<{
+        platform?: string;
+        handle?: string;
+        context?: string;
+      }>()
+      .catch(() => null);
+
+    let platform = undefined;
+    if (body?.platform && body.platform.trim()) {
+      const parsed = parsePlatform(body.platform);
+      if (!parsed) {
+        return c.json(
+          {
+            ok: false,
+            error:
+              "Unsupported platform. Choose Instagram, X, Facebook, or LinkedIn.",
+          },
+          400,
+        );
+      }
+      platform = parsed;
+    }
+
+    const result = await createChatVerificationRequest(c.env.DB, {
+      platform,
+      handle: body?.handle,
+      context: body?.context,
+      origin: getOrigin(c),
+    });
+
+    if (!result.ok) {
+      return c.json(result, 400);
+    }
+    return c.json(result, 201);
+  });
+
+  app.post("/api/web/checks/proof", async (c) => {
+    const body = await c.req
+      .json<{
+        publicKey?: string;
+        fullPublicKey?: string;
+        platform?: string;
+        handle?: string;
+        context?: string;
+        timestamp?: number;
+        signature?: string;
+      }>()
+      .catch(() => null);
+
+    if (
+      !body?.publicKey ||
+      !body?.platform ||
+      !body?.handle ||
+      typeof body?.timestamp !== "number" ||
+      !body?.signature
+    ) {
+      return c.json(
+        {
+          ok: false,
+          error:
+            "publicKey, platform, handle, timestamp, and signature are required.",
+        },
+        400,
+      );
+    }
+
+    const platform = parsePlatform(body.platform);
+    if (!platform) {
+      return c.json({ ok: false, error: "Unsupported platform." }, 400);
+    }
+
+    const result = await createChatProofLink(c.env.DB, {
+      publicKey: body.publicKey,
+      fullPublicKey: body.fullPublicKey,
+      platform,
+      handle: body.handle,
+      context: body.context,
+      timestamp: body.timestamp,
+      signature: body.signature,
+      origin: getOrigin(c),
+      scrapeCreatorsApiKey: c.env.SCRAPECREATORS_API_KEY,
+      fetcher,
+    });
+
+    if (!result.ok) {
+      return c.json(result, 400);
+    }
+    return c.json(result, 201);
+  });
+
+  app.get("/api/web/checks/:id", async (c) => {
+    const id = c.req.param("id") ?? "";
+    const result = await getChatVerificationById(c.env.DB, {
+      id,
+      origin: getOrigin(c),
+    });
+    if (!result.ok) {
+      return c.json({ ok: false, error: result.error }, result.status);
+    }
+    return c.json(result);
+  });
+
+  app.post("/api/web/checks/:id/prove", async (c) => {
+    const id = c.req.param("id") ?? "";
+    const body = await c.req
+      .json<{
+        publicKey?: string;
+        fullPublicKey?: string;
+        platform?: string;
+        handle?: string;
+        signature?: string;
+      }>()
+      .catch(() => null);
+
+    if (!body?.publicKey || !body?.signature) {
+      return c.json(
+        { ok: false, error: "publicKey and signature are required." },
+        400,
+      );
+    }
+
+    let platform = undefined;
+    if (body.platform) {
+      const parsed = parsePlatform(body.platform);
+      if (!parsed) {
+        return c.json({ ok: false, error: "Unsupported platform." }, 400);
+      }
+      platform = parsed;
+    }
+
+    const result = await proveChatVerificationRequest(c.env.DB, {
+      id,
+      publicKey: body.publicKey,
+      fullPublicKey: body.fullPublicKey,
+      platform,
+      handle: body.handle,
+      signature: body.signature,
+      origin: getOrigin(c),
+      scrapeCreatorsApiKey: c.env.SCRAPECREATORS_API_KEY,
+      fetcher,
+    });
+
+    if (!result.ok) {
+      return c.json({ ok: false, error: result.error }, result.status);
+    }
     return c.json(result);
   });
 

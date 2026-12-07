@@ -230,14 +230,20 @@ export function AuthenticatorPairPanel({
  */
 export function AuthenticatorUnlockForm({
   onUnlocked,
+  initialPlatform,
+  initialHandle,
 }: {
   onUnlocked: (result: {
     keypair: StoredPQKeypair;
     unified: UnifiedIdentity;
   }) => void;
+  initialPlatform?: Platform;
+  initialHandle?: string;
 }) {
-  const [platform, setPlatform] = useState<Platform>("twitter");
-  const [handle, setHandle] = useState("");
+  const [platform, setPlatform] = useState<Platform>(
+    initialPlatform ?? "twitter",
+  );
+  const [handle, setHandle] = useState(initialHandle ?? "");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

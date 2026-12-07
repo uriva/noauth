@@ -1,10 +1,12 @@
 import { useState } from "react";
 import {
+  ArrowRight,
   ArrowUpRight,
   BadgeCheck,
   Check,
   Copy,
   Loader2,
+  MessageCircle,
   RefreshCw,
   Search,
 } from "lucide-react";
@@ -36,7 +38,11 @@ interface LookupResponse {
   linkedProfiles?: PublicLinkedProfile[];
 }
 
-export function LookupPanel() {
+export function LookupPanel({
+  onOpenChatVerify,
+}: {
+  onOpenChatVerify?: (platform?: Platform, handle?: string) => void;
+}) {
   const [platform, setPlatform] = useState<Platform>("twitter");
   const [handle, setHandle] = useState("");
   const [busy, setBusy] = useState(false);
@@ -89,6 +95,36 @@ export function LookupPanel() {
       id="lookup"
       className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-5 space-y-4"
     >
+      {onOpenChatVerify && (
+        <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/80 dark:bg-[#151515] p-3.5 flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+            <MessageCircle className="w-4 h-4 text-neutral-700 dark:text-neutral-200 shrink-0 mt-0.5" />
+            <div className="space-y-0.5 min-w-0">
+              <div className="text-xs font-semibold text-neutral-900 dark:text-white">
+                Talking to someone on WhatsApp or DMs?
+              </div>
+              <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                Send a one-time link to prove they actually own the profile they
+                claim.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              onOpenChatVerify(
+                handle.trim() ? platform : undefined,
+                handle.trim() || undefined,
+              )
+            }
+            className="inline-flex items-center gap-1 px-3.5 py-2 rounded-full bg-black text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200 text-xs font-medium shrink-0 transition-colors cursor-pointer"
+          >
+            <span>Verify in chat</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       <div className="space-y-1">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-neutral-900 dark:text-white">
@@ -245,7 +281,7 @@ export function LookupPanel() {
               <p className="text-xs text-neutral-500 dark:text-neutral-400">
                 {result.reason === "profile_private_or_unreachable"
                   ? "This profile appears private or unreachable without logging in."
-                  : "Their bio doesn't contain a noauth: Ed25519 key yet."}
+                  : "Their bio doesn't contain a noauth: key yet."}
               </p>
             </div>
           )}

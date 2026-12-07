@@ -99,6 +99,55 @@ export interface UnifiedKeyIdentityResponse {
   profiles: PublicLinkedProfile[];
 }
 
+export type ChatVerificationMode = "request" | "proof";
+export type ChatVerificationStatus = "pending" | "verified" | "expired";
+
+export interface ChatVerificationRow {
+  id: string;
+  mode: ChatVerificationMode;
+  status: "pending" | "verified";
+  expected_platform: Platform | null;
+  expected_handle: string | null;
+  context: string | null;
+  challenge: string;
+  verified_public_key: string | null;
+  verified_algorithm: KeyAlgorithm | null;
+  verified_platform: Platform | null;
+  verified_handle: string | null;
+  verified_profiles_json: string | null;
+  signature: string | null;
+  created_at: number;
+  expires_at: number;
+  verified_at: number | null;
+}
+
+export interface PublicChatVerification {
+  id: string;
+  mode: ChatVerificationMode;
+  status: ChatVerificationStatus;
+  shareUrl: string;
+  expectedPlatform: Platform | null;
+  expectedHandle: string | null;
+  expectedDisplay: string | null;
+  expectedUrl: string | null;
+  context: string | null;
+  challenge: string;
+  profileAlreadyOnNoAuth: boolean;
+  profileHasAuthenticator: boolean;
+  verifiedPublicKey: string | null;
+  verifiedAlgorithm: KeyAlgorithm | null;
+  postQuantum: boolean;
+  verifiedPlatform: Platform | null;
+  verifiedHandle: string | null;
+  verifiedDisplay: string | null;
+  verifiedUrl: string | null;
+  verifiedProfiles: PublicLinkedProfile[];
+  createdAt: number;
+  expiresAt: number;
+  verifiedAt: number | null;
+  isStaleProof: boolean;
+}
+
 export interface Env {
   DB: D1Database;
   ASSETS?: Fetcher;
