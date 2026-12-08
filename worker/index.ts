@@ -757,18 +757,26 @@ export const createApp = (options?: {
   };
 
   app.on(["GET", "HEAD"], "/docs", (c) =>
-    renderSpaWithMeta(c, buildDocsPageMeta(getOrigin(c)), "public, max-age=300"),
+    renderSpaWithMeta(
+      c,
+      buildDocsPageMeta(getOrigin(c)),
+      "public, max-age=0, must-revalidate",
+    ),
   );
 
   app.on(["GET", "HEAD"], "/docs/*", (c) =>
-    renderSpaWithMeta(c, buildDocsPageMeta(getOrigin(c)), "public, max-age=300"),
+    renderSpaWithMeta(
+      c,
+      buildDocsPageMeta(getOrigin(c)),
+      "public, max-age=0, must-revalidate",
+    ),
   );
 
   app.on(["GET", "HEAD"], "/verify", (c) =>
     renderSpaWithMeta(
       c,
       buildVerifyPageMeta(getOrigin(c)),
-      "public, max-age=300",
+      "public, max-age=0, must-revalidate",
     ),
   );
 
@@ -776,7 +784,7 @@ export const createApp = (options?: {
     renderSpaWithMeta(
       c,
       buildVerifyPageMeta(getOrigin(c)),
-      "public, max-age=300",
+      "public, max-age=0, must-revalidate",
     ),
   );
 

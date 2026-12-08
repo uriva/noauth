@@ -299,18 +299,19 @@ export function AuthenticatorUnlockForm({
             <button
               key={p}
               type="button"
+              aria-label={PLATFORM_META[p].label}
+              title={PLATFORM_META[p].label}
               onClick={() => {
                 setPlatform(p);
                 setError(null);
               }}
-              className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+              className={`inline-flex items-center justify-center py-2 px-2 rounded-lg transition-all cursor-pointer ${
                 active
                   ? "bg-white dark:bg-[#1a1a1a] text-black dark:text-white shadow-xs"
                   : "text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200"
               }`}
             >
-              <PlatformIcon platform={p} className="w-3.5 h-3.5 shrink-0" />
-              <span>{PLATFORM_META[p].shortLabel}</span>
+              <PlatformIcon platform={p} className="w-4 h-4 shrink-0" />
             </button>
           );
         })}

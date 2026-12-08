@@ -5,7 +5,6 @@ import {
   ChevronDown,
   Copy,
   KeyRound,
-  Link2,
   Loader2,
   QrCode,
   RefreshCw,
@@ -13,7 +12,6 @@ import {
   Smartphone,
   Trash2,
   Upload,
-  User,
 } from "lucide-react";
 import {
   formatBioTag,
@@ -31,22 +29,12 @@ import {
 import { DeviceTransferPanel } from "./DeviceTransferPanel";
 import {
   ALL_PLATFORMS,
-  isPostFirstPlatform,
   isPostOnlyPlatform,
   PLATFORM_META,
   PlatformIcon,
   type Platform,
   type UnifiedIdentity,
 } from "./PlatformUI";
-
-type VerifyMode = "bio" | "post";
-type TaskKey = `${Platform}:${VerifyMode}`;
-
-interface PlatformTabDraft {
-  handle: string;
-  postUrl: string;
-  usePostMode: boolean;
-}
 
 interface TaskStatus {
   busy: boolean;
@@ -55,31 +43,31 @@ interface TaskStatus {
   notice: string | null;
 }
 
-const createInitialDrafts = (
+const createInitialInputs = (
   startPlatform: Platform,
   initialHandle?: string,
-): Record<Platform, PlatformTabDraft> => ({
-  instagram: {
-    handle: startPlatform === "instagram" ? (initialHandle ?? "") : "",
-    postUrl: "",
-    usePostMode: isPostFirstPlatform("instagram"),
-  },
-  twitter: {
-    handle: startPlatform === "twitter" ? (initialHandle ?? "") : "",
-    postUrl: "",
-    usePostMode: isPostFirstPlatform("twitter"),
-  },
-  facebook: {
-    handle: startPlatform === "facebook" ? (initialHandle ?? "") : "",
-    postUrl: "",
-    usePostMode: isPostFirstPlatform("facebook"),
-  },
-  linkedin: {
-    handle: startPlatform === "linkedin" ? (initialHandle ?? "") : "",
-    postUrl: "",
-    usePostMode: isPostFirstPlatform("linkedin"),
-  },
+): Record<Platform, string> => ({
+  instagram: startPlatform === "instagram" ? (initialHandle ?? "") : "",
+  twitter: startPlatform === "twitter" ? (initialHandle ?? "") : "",
+  facebook: startPlatform === "facebook" ? (initialHandle ?? "") : "",
+  linkedin: startPlatform === "linkedin" ? (initialHandle ?? "") : "",
 });
+
+const detectPlatformFromUrl = (raw: string): Platform | null => {
+  const lower = raw.trim().toLowerCase();
+  if (/(?:instagram\.com|instagr\.am)\//i.test(lower)) return "instagram";
+  if (/(?:x\.com|twitter\.com)\//i.test(lower)) return "twitter";
+  if (/(?:facebook\.com|fb\.com|fb\.watch)\//i.test(lower)) return "facebook";
+  if (/(?:linkedin\.com|lnkd\.in)\//i.test(lower)) return "linkedin";
+  return null;
+};
+
+const INPUT_PLACEHOLDERS: Record<Platform, string> = {
+  instagram: "@username, profile URL, or post link",
+  twitter: "@handle, profile URL, or post link",
+  facebook: "https://www.facebook.com/share/p/... or .../posts/...",
+  linkedin: "https://www.linkedin.com/posts/... or https://lnkd.in/...",
+};
 
 export function VerifyFlow({
   keypair,
@@ -102,10 +90,10 @@ export function VerifyFlow({
 }) {
   const startPlatform = initialPlatform ?? "twitter";
   const [platform, setPlatform] = useState<Platform>(startPlatform);
-  const [drafts, setDrafts] = useState<Record<Platform, PlatformTabDraft>>(() =>
-    createInitialDrafts(startPlatform, initialHandle),
+  const [inputs, setInputs] = useState<Record<Platform, string>>(() =>
+    createInitialInputs(startPlatform, initialHandle),
   );
-  const [tasks, setTasks] = useState<Partial<Record<TaskKey, TaskStatus>>>({});
+  const [tasks, setTasks] = useState<Partial<Record<Platform, TaskStatus>>>({});
   const [showFormForVerified, setShowFormForVerified] = useState<
     Partial<Record<Platform, boolean>>
   >({});
@@ -125,30 +113,22 @@ export function VerifyFlow({
   const [keyError, setKeyError] = useState<string | null>(null);
   const [unlinkingKey, setUnlinkingKey] = useState<string | null>(null);
 
-  const currentDraft = drafts[platform];
   const postOnly = isPostOnlyPlatform(platform);
-  const usePostMode = postOnly || currentDraft.usePostMode;
-  const currentMode: VerifyMode = usePostMode ? "post" : "bio";
-  const currentTaskKey: TaskKey = `${platform}:${currentMode}`;
-  const currentTask = tasks[currentTaskKey];
-  const handle = currentDraft.handle;
-  const postUrl = currentDraft.postUrl;
+  const currentTask = tasks[platform];
+  const inputValue = inputs[platform];
   const busy = Boolean(currentTask?.busy);
   const error = currentTask?.error ?? null;
   const errorReason = currentTask?.errorReason ?? null;
   const notice = currentTask?.notice ?? globalNotice;
 
-  const updateDraft = (
-    targetPlatform: Platform,
-    patch: Partial<PlatformTabDraft>,
-  ) => {
-    setDrafts((prev) => ({
+  const updateInput = (targetPlatform: Platform, value: string) => {
+    setInputs((prev) => ({
       ...prev,
-      [targetPlatform]: { ...prev[targetPlatform], ...patch },
+      [targetPlatform]: value,
     }));
   };
 
-  const updateTask = (key: TaskKey, patch: Partial<TaskStatus>) => {
+  const updateTask = (key: Platform, patch: Partial<TaskStatus>) => {
     setTasks((prev) => {
       const existing = prev[key] ?? {
         busy: false,
@@ -160,8 +140,7 @@ export function VerifyFlow({
     });
   };
 
-  const isPlatformBusy = (p: Platform): boolean =>
-    Boolean(tasks[`${p}:bio`]?.busy || tasks[`${p}:post`]?.busy);
+  const isPlatformBusy = (p: Platform): boolean => Boolean(tasks[p]?.busy);
 
   const bioTag = formatBioTag(keypair.publicKey);
   const meta = PLATFORM_META[platform];
@@ -170,10 +149,7 @@ export function VerifyFlow({
   const platformProfiles = linkedProfiles.filter(
     (p) => p.platform === platform,
   );
-  const platformNotice =
-    tasks[`${platform}:post`]?.notice ??
-    tasks[`${platform}:bio`]?.notice ??
-    globalNotice;
+  const platformNotice = tasks[platform]?.notice ?? globalNotice;
   const isCurrentPlatformVerified = platformProfiles.length > 0;
   const formOpen =
     !isCurrentPlatformVerified || Boolean(showFormForVerified[platform]);
@@ -266,37 +242,34 @@ export function VerifyFlow({
   const handleVerify = async (e: React.FormEvent) => {
     e.preventDefault();
     const targetPlatform = platform;
-    const targetDraft = drafts[targetPlatform];
-    const targetUsePost =
-      isPostOnlyPlatform(targetPlatform) || targetDraft.usePostMode;
-    const targetMode: VerifyMode = targetUsePost ? "post" : "bio";
-    const taskKey: TaskKey = `${targetPlatform}:${targetMode}`;
+    const rawValue = inputs[targetPlatform].trim();
+    const targetPostOnly = isPostOnlyPlatform(targetPlatform);
     const targetMeta = PLATFORM_META[targetPlatform];
     const targetPublicKey = keypair.publicKey;
     const targetFullPublicKey = keypair.fullPublicKey;
 
-    if (tasks[taskKey]?.busy) return;
+    if (!rawValue || tasks[targetPlatform]?.busy) return;
 
     setGlobalNotice(null);
-    updateTask(taskKey, {
+    updateTask(targetPlatform, {
       busy: true,
       error: null,
       errorReason: null,
       notice: null,
     });
     try {
-      const payload = targetUsePost
+      const payload = targetPostOnly
         ? {
             platform: targetPlatform,
             publicKey: targetPublicKey,
             fullPublicKey: targetFullPublicKey,
-            postUrl: targetDraft.postUrl.trim(),
+            postUrl: rawValue,
           }
         : {
             platform: targetPlatform,
             publicKey: targetPublicKey,
             fullPublicKey: targetFullPublicKey,
-            handle: targetDraft.handle.trim(),
+            handle: rawValue,
           };
 
       const res = await fetch("/api/web/verify-profile", {
@@ -314,7 +287,7 @@ export function VerifyFlow({
       };
 
       if (!res.ok || !data.ok || !data.unified) {
-        updateTask(taskKey, {
+        updateTask(targetPlatform, {
           error: data.error || "Could not verify that profile yet.",
           errorReason: data.reason ?? null,
         });
@@ -323,13 +296,10 @@ export function VerifyFlow({
 
       const merged = mergeUnified(data.unified);
       onUnifiedChange(merged);
-      updateDraft(
-        targetPlatform,
-        targetMode === "post" ? { postUrl: "" } : { handle: "" },
-      );
+      updateInput(targetPlatform, "");
       setShowFormForVerified((prev) => ({ ...prev, [targetPlatform]: false }));
       const verifiedViaPost = data.identity?.source === "post";
-      updateTask(taskKey, {
+      updateTask(targetPlatform, {
         error: null,
         errorReason: null,
         notice: verifiedViaPost
@@ -341,19 +311,19 @@ export function VerifyFlow({
         setDrawer("pair");
       }
     } catch {
-      updateTask(taskKey, {
+      updateTask(targetPlatform, {
         error: "Network error while checking your profile.",
         errorReason: null,
       });
     } finally {
-      updateTask(taskKey, { busy: false });
+      updateTask(targetPlatform, { busy: false });
     }
   };
 
   const handleUnlink = async (p: Platform, h: string) => {
     const id = `${p}:${h}`;
     setUnlinkingKey(id);
-    updateTask(currentTaskKey, { error: null, errorReason: null });
+    updateTask(platform, { error: null, errorReason: null });
     try {
       const timestamp = Date.now();
       const message = `noauth:unlink:${p}:${h}:${timestamp}`;
@@ -382,7 +352,7 @@ export function VerifyFlow({
         }
       }
     } catch {
-      updateTask(currentTaskKey, {
+      updateTask(platform, {
         error: "Could not unlink profile right now.",
         errorReason: null,
       });
@@ -399,9 +369,9 @@ export function VerifyFlow({
           <span className="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-wider font-medium text-neutral-500 dark:text-neutral-400">
             <KeyRound className="w-3.5 h-3.5" />
             <span>
-              {usePostMode
+              {postOnly
                 ? "Step 1 · Copy into a public post"
-                : `Step 1 · Copy into your ${meta.bioLocation}`}
+                : `Step 1 · Copy into your ${meta.bioLocation} or a public post`}
             </span>
           </span>
           <button
@@ -495,15 +465,16 @@ export function VerifyFlow({
               <button
                 key={p}
                 type="button"
+                aria-label={PLATFORM_META[p].label}
+                title={PLATFORM_META[p].label}
                 onClick={() => handleSelectPlatform(p)}
-                className={`relative inline-flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                className={`relative inline-flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-lg transition-all cursor-pointer ${
                   active
                     ? "bg-white dark:bg-[#1a1a1a] text-black dark:text-white shadow-xs"
                     : "text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200"
                 }`}
               >
-                <PlatformIcon platform={p} className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{PLATFORM_META[p].shortLabel}</span>
+                <PlatformIcon platform={p} className="w-4 h-4 shrink-0" />
                 {pBusy ? (
                   <Loader2
                     aria-label="Verifying"
@@ -565,157 +536,86 @@ export function VerifyFlow({
             )}
           </div>
         ) : (
-          <>
-            {/* Clear Bio vs. Public post mode selector (hidden on post-only platforms like FB & LinkedIn) */}
-            {!postOnly && (
-              <div
-                role="tablist"
-                aria-label="Verification method"
-                className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-neutral-100/80 dark:bg-neutral-900/80 border border-neutral-200/80 dark:border-neutral-800"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={!usePostMode}
-                  onClick={() => {
-                    updateDraft(platform, { usePostMode: false });
-                    setGlobalNotice(null);
-                  }}
-                  className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-medium transition-all cursor-pointer ${
-                    !usePostMode
-                      ? "bg-white dark:bg-[#1a1a1a] text-black dark:text-white shadow-xs"
-                      : "text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200"
-                  }`}
-                >
-                  {tasks[`${platform}:bio`]?.busy ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                  ) : (
-                    <User className="w-3.5 h-3.5 shrink-0" />
-                  )}
-                  <span>Bio</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={usePostMode}
-                  onClick={() => {
-                    updateDraft(platform, { usePostMode: true });
-                    setGlobalNotice(null);
-                  }}
-                  className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-medium transition-all cursor-pointer ${
-                    usePostMode
-                      ? "bg-white dark:bg-[#1a1a1a] text-black dark:text-white shadow-xs"
-                      : "text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200"
-                  }`}
-                >
-                  {tasks[`${platform}:post`]?.busy ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                  ) : (
-                    <Link2 className="w-3.5 h-3.5 shrink-0" />
-                  )}
-                  <span>Public post</span>
-                </button>
+          <form onSubmit={handleVerify} className="space-y-3">
+            {postOnly && (
+              <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                {platform === "linkedin"
+                  ? "Drop your tag in a quick public LinkedIn post (or comment on an existing public post), paste the link below, then delete it right after."
+                  : "Create a quick public Facebook post with your tag, tap Share → Copy link, paste it below, and delete it right after."}
+              </p>
+            )}
+
+            <input
+              type="text"
+              value={inputValue}
+              onChange={(e) => {
+                const nextVal = e.target.value;
+                const detected = detectPlatformFromUrl(nextVal);
+                if (detected && detected !== platform) {
+                  updateInput(detected, nextVal);
+                  setPlatform(detected);
+                  setShowFormForVerified((prev) => ({
+                    ...prev,
+                    [detected]: true,
+                  }));
+                } else {
+                  updateInput(platform, nextVal);
+                }
+              }}
+              placeholder={INPUT_PLACEHOLDERS[platform]}
+              required
+              className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0d0d0d] border border-neutral-200 dark:border-neutral-800 text-sm text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-600 focus:outline-none focus:border-black dark:focus:border-white transition-colors"
+            />
+
+            {error && (
+              <div className="space-y-1">
+                <p className="text-xs text-rose-600 dark:text-rose-400 leading-relaxed">
+                  {error}
+                </p>
+                {!postOnly && errorReason === "private_or_unavailable" && (
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                    You can also paste a public {meta.label} post link containing
+                    your tag right in this box.
+                  </p>
+                )}
               </div>
             )}
 
-            <form onSubmit={handleVerify} className="space-y-3">
-              {!usePostMode ? (
-                <input
-                  type="text"
-                  value={handle}
-                  onChange={(e) =>
-                    updateDraft(platform, { handle: e.target.value })
-                  }
-                  placeholder={meta.placeholder}
-                  required
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0d0d0d] border border-neutral-200 dark:border-neutral-800 text-sm text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-600 focus:outline-none focus:border-black dark:focus:border-white transition-colors"
-                />
-              ) : (
-                <div className="space-y-2">
-                  <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                    {platform === "linkedin"
-                      ? "Drop your tag in a quick Public LinkedIn post (or comment on an existing public post), paste the link below, then delete it right after."
-                      : platform === "facebook"
-                        ? "Create a quick Public Facebook post with your tag, tap Share → Copy link, paste it below, and delete it right after."
-                        : `Create a quick Public ${meta.label} post with your tag, paste the link below, then delete it right after.`}
-                  </p>
-                  <input
-                    type="text"
-                    inputMode="url"
-                    value={postUrl}
-                    onChange={(e) =>
-                      updateDraft(platform, { postUrl: e.target.value })
-                    }
-                    placeholder={meta.postPlaceholder}
-                    required
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0d0d0d] border border-neutral-200 dark:border-neutral-800 text-sm text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-600 focus:outline-none focus:border-black dark:focus:border-white transition-colors"
-                  />
-                </div>
-              )}
+            {notice && (
+              <p className="text-xs text-emerald-700 dark:text-emerald-400 leading-relaxed">
+                {notice}
+              </p>
+            )}
 
-              {error && (
-                <div className="space-y-1.5">
-                  <p className="text-xs text-rose-600 dark:text-rose-400 leading-relaxed">
-                    {error}
-                  </p>
-                  {!usePostMode && errorReason === "private_or_unavailable" && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        updateDraft(platform, { usePostMode: true });
-                        updateTask(currentTaskKey, {
-                          error: null,
-                          errorReason: null,
-                        });
-                      }}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-neutral-900 dark:text-white underline underline-offset-2 cursor-pointer"
-                    >
-                      <span>Switch to Public post</span>
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {notice && (
-                <p className="text-xs text-emerald-700 dark:text-emerald-400 leading-relaxed">
-                  {notice}
-                </p>
-              )}
-
-              <div className="flex items-center gap-2">
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-black text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200 text-sm font-medium transition-colors disabled:opacity-60 cursor-pointer"
-                >
-                  {busy ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <ShieldCheck className="w-4 h-4" />
-                  )}
-                  <span>
-                    {usePostMode
-                      ? `Verify ${meta.label} post`
-                      : `Verify ${meta.label} bio`}
-                  </span>
-                </button>
-                {isCurrentPlatformVerified && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setShowFormForVerified((prev) => ({
-                        ...prev,
-                        [platform]: false,
-                      }))
-                    }
-                    className="px-3.5 py-2.5 rounded-full border border-neutral-200 dark:border-neutral-800 text-xs font-medium text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white transition-colors cursor-pointer"
-                  >
-                    Cancel
-                  </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                disabled={busy}
+                className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-black text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200 text-sm font-medium transition-colors disabled:opacity-60 cursor-pointer"
+              >
+                {busy ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <ShieldCheck className="w-4 h-4" />
                 )}
-              </div>
-            </form>
-          </>
+                <span>Verify {meta.label}</span>
+              </button>
+              {isCurrentPlatformVerified && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setShowFormForVerified((prev) => ({
+                      ...prev,
+                      [platform]: false,
+                    }))
+                  }
+                  className="px-3.5 py-2.5 rounded-full border border-neutral-200 dark:border-neutral-800 text-xs font-medium text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+              )}
+            </div>
+          </form>
         )}
       </div>
 
