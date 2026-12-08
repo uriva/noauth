@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import {
   ArrowUpRight,
   Check,
@@ -6,6 +6,7 @@ import {
   Copy,
   KeyRound,
   Loader2,
+  Plus,
   QrCode,
   RefreshCw,
   ShieldCheck,
@@ -40,11 +41,10 @@ interface TaskStatus {
   busy: boolean;
   error: string | null;
   errorReason: string | null;
-  notice: string | null;
 }
 
 const createInitialInputs = (
-  startPlatform: Platform,
+  startPlatform: Platform | null,
   initialHandle?: string,
 ): Record<Platform, string> => ({
   instagram: startPlatform === "instagram" ? (initialHandle ?? "") : "",
@@ -88,23 +88,18 @@ export function VerifyFlow({
   initialPlatform?: Platform;
   initialHandle?: string;
 }) {
-  const startPlatform = initialPlatform ?? "twitter";
-  const [platform, setPlatform] = useState<Platform>(startPlatform);
+  const startPlatform = initialPlatform ?? null;
+  const [platform, setPlatform] = useState<Platform | null>(startPlatform);
   const [inputs, setInputs] = useState<Record<Platform, string>>(() =>
     createInitialInputs(startPlatform, initialHandle),
   );
   const [tasks, setTasks] = useState<Partial<Record<Platform, TaskStatus>>>({});
-  const [showFormForVerified, setShowFormForVerified] = useState<
-    Partial<Record<Platform, boolean>>
-  >({});
   const [globalNotice, setGlobalNotice] = useState<string | null>(null);
   const [copiedTag, setCopiedTag] = useState(false);
 
   // Track latest unified identity so parallel verifications never clobber each other
   const unifiedRef = useRef<UnifiedIdentity | null>(unified);
   unifiedRef.current = unified;
-  const userInteractedRef = useRef(false);
-  const autoSelectedKeyRef = useRef<string | null>(null);
 
   // Progressive disclosure drawers
   const [drawer, setDrawer] = useState<
@@ -114,14 +109,14 @@ export function VerifyFlow({
   const [importInput, setImportInput] = useState("");
   const [keyError, setKeyError] = useState<string | null>(null);
   const [unlinkingKey, setUnlinkingKey] = useState<string | null>(null);
+  const [unlinkError, setUnlinkError] = useState<string | null>(null);
 
-  const postOnly = isPostOnlyPlatform(platform);
-  const currentTask = tasks[platform];
-  const inputValue = inputs[platform];
+  const postOnly = platform ? isPostOnlyPlatform(platform) : false;
+  const currentTask = platform ? tasks[platform] : undefined;
+  const inputValue = platform ? inputs[platform] : "";
   const busy = Boolean(currentTask?.busy);
   const error = currentTask?.error ?? null;
   const errorReason = currentTask?.errorReason ?? null;
-  const notice = currentTask?.notice ?? globalNotice;
 
   const updateInput = (targetPlatform: Platform, value: string) => {
     setInputs((prev) => ({
@@ -136,7 +131,6 @@ export function VerifyFlow({
         busy: false,
         error: null,
         errorReason: null,
-        notice: null,
       };
       return { ...prev, [key]: { ...existing, ...patch } };
     });
@@ -145,27 +139,8 @@ export function VerifyFlow({
   const isPlatformBusy = (p: Platform): boolean => Boolean(tasks[p]?.busy);
 
   const bioTag = formatBioTag(keypair.publicKey);
-  const meta = PLATFORM_META[platform];
+  const meta = platform ? PLATFORM_META[platform] : null;
   const linkedProfiles = unified?.profiles ?? [];
-  const connectedPlatforms = new Set(linkedProfiles.map((p) => p.platform));
-  const platformProfiles = linkedProfiles.filter(
-    (p) => p.platform === platform,
-  );
-  const platformNotice = tasks[platform]?.notice ?? globalNotice;
-  const isCurrentPlatformVerified = platformProfiles.length > 0;
-  const formOpen =
-    !isCurrentPlatformVerified || Boolean(showFormForVerified[platform]);
-
-  useEffect(() => {
-    if (compact || initialPlatform) return;
-    if (!unified || unified.publicKey !== keypair.publicKey) return;
-    if (autoSelectedKeyRef.current === unified.publicKey) return;
-    autoSelectedKeyRef.current = unified.publicKey;
-    if (userInteractedRef.current || unified.profiles.length === 0) return;
-    if (!unified.profiles.some((p) => p.platform === platform)) {
-      setPlatform(unified.profiles[0].platform);
-    }
-  }, [compact, initialPlatform, keypair.publicKey, platform, unified]);
 
   const toggleDrawer = (next: "transfer" | "pair" | "unlock" | "backup") => {
     setDrawer((cur) => (cur === next ? "none" : next));
@@ -173,10 +148,9 @@ export function VerifyFlow({
   };
 
   const handleSelectPlatform = (next: Platform) => {
-    userInteractedRef.current = true;
-    if (next === platform) return;
-    setPlatform(next);
+    setPlatform((cur) => (cur === next ? null : next));
     setGlobalNotice(null);
+    setUnlinkError(null);
   };
 
   const copyBioTag = async () => {
@@ -256,6 +230,7 @@ export function VerifyFlow({
   const handleVerify = async (e: React.FormEvent) => {
     e.preventDefault();
     const targetPlatform = platform;
+    if (!targetPlatform) return;
     const rawValue = inputs[targetPlatform].trim();
     const targetPostOnly = isPostOnlyPlatform(targetPlatform);
     const targetMeta = PLATFORM_META[targetPlatform];
@@ -269,7 +244,6 @@ export function VerifyFlow({
       busy: true,
       error: null,
       errorReason: null,
-      notice: null,
     });
     try {
       const payload = targetPostOnly
@@ -311,15 +285,17 @@ export function VerifyFlow({
       const merged = mergeUnified(data.unified);
       onUnifiedChange(merged);
       updateInput(targetPlatform, "");
-      setShowFormForVerified((prev) => ({ ...prev, [targetPlatform]: false }));
+      setPlatform((cur) => (cur === targetPlatform ? null : cur));
       const verifiedViaPost = data.identity?.source === "post";
       updateTask(targetPlatform, {
         error: null,
         errorReason: null,
-        notice: verifiedViaPost
+      });
+      setGlobalNotice(
+        verifiedViaPost
           ? `Verified ${data.identity?.display || targetMeta.label}! You can delete that temporary post now.`
           : `Verified ${data.identity?.display || targetMeta.label}! Keep the tag in your bio so apps can verify you live.`,
-      });
+      );
       // Prompt Authenticator QR pairing gently once their first profile is verified
       if (!merged.hasAuthenticator && !compact) {
         setDrawer("pair");
@@ -337,7 +313,8 @@ export function VerifyFlow({
   const handleUnlink = async (p: Platform, h: string) => {
     const id = `${p}:${h}`;
     setUnlinkingKey(id);
-    updateTask(p, { error: null, errorReason: null, notice: null });
+    setUnlinkError(null);
+    setGlobalNotice(null);
     try {
       const timestamp = Date.now();
       const message = `noauth:unlink:${p}:${h}:${timestamp}`;
@@ -365,16 +342,10 @@ export function VerifyFlow({
           onUnifiedChange(next);
         }
       } else {
-        updateTask(p, {
-          error: "Could not unlink profile right now.",
-          errorReason: null,
-        });
+        setUnlinkError("Could not unlink profile right now.");
       }
     } catch {
-      updateTask(p, {
-        error: "Could not unlink profile right now.",
-        errorReason: null,
-      });
+      setUnlinkError("Could not unlink profile right now.");
     } finally {
       setUnlinkingKey(null);
     }
@@ -388,9 +359,11 @@ export function VerifyFlow({
           <span className="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-wider font-medium text-neutral-500 dark:text-neutral-400">
             <KeyRound className="w-3.5 h-3.5" />
             <span>
-              {postOnly
-                ? "Step 1 · Copy into a public post"
-                : `Step 1 · Copy into your ${meta.bioLocation} or a public post`}
+              {!meta
+                ? "Step 1 · Copy into your bio or a public post"
+                : postOnly
+                  ? "Step 1 · Copy into a public post"
+                  : `Step 1 · Copy into your ${meta.bioLocation} or a public post`}
             </span>
           </span>
           <button
@@ -459,12 +432,6 @@ export function VerifyFlow({
                 onKeypairChange(unlockedKp);
                 unifiedRef.current = unlockedUnified;
                 onUnifiedChange(unlockedUnified);
-                if (
-                  unlockedUnified.profiles.length > 0 &&
-                  !unlockedUnified.profiles.some((p) => p.platform === platform)
-                ) {
-                  setPlatform(unlockedUnified.profiles[0].platform);
-                }
                 setDrawer("none");
                 setGlobalNotice(
                   "Restored your account via Authenticator app!",
@@ -475,136 +442,108 @@ export function VerifyFlow({
         )}
       </div>
 
-      {/* Step 2: 4-platform selector & linked profile management */}
+      {/* Step 2: Verified profiles + add profile from any network */}
       <div className="space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <div className="text-[11px] uppercase tracking-wider font-medium text-neutral-500 dark:text-neutral-400">
-            Step 2 · Verify your profile
-          </div>
-          {linkedProfiles.length > 0 && (
-            <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-              {linkedProfiles.length} linked
-            </span>
-          )}
+        <div className="text-[11px] uppercase tracking-wider font-medium text-neutral-500 dark:text-neutral-400">
+          Step 2 · Verify your profiles
         </div>
+
+        {!compact && linkedProfiles.length > 0 && (
+          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 divide-y divide-emerald-500/15">
+            {linkedProfiles.map((p) => {
+              const id = `${p.platform}:${p.handle}`;
+              return (
+                <div
+                  key={id}
+                  className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <PlatformIcon
+                      platform={p.platform}
+                      className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0"
+                    />
+                    <a
+                      href={p.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-medium text-neutral-900 dark:text-white hover:underline inline-flex items-center gap-0.5 truncate"
+                    >
+                      <span className="truncate">{p.display}</span>
+                      <ArrowUpRight className="w-3 h-3 opacity-60 shrink-0" />
+                    </a>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={unlinkingKey === id}
+                    onClick={() => handleUnlink(p.platform, p.handle)}
+                    title={`Unlink ${p.display}`}
+                    aria-label={`Unlink ${p.display}`}
+                    className="p-1 text-neutral-400 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+                  >
+                    {unlinkingKey === id ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {unlinkError && (
+          <p className="text-xs text-rose-600 dark:text-rose-400 leading-relaxed">
+            {unlinkError}
+          </p>
+        )}
 
         <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-neutral-100 dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800">
           {ALL_PLATFORMS.map((p) => {
             const active = platform === p;
-            const isLinked = connectedPlatforms.has(p);
             const pBusy = isPlatformBusy(p);
-            const pHandles = linkedProfiles
-              .filter((prof) => prof.platform === p)
-              .map((prof) => prof.display);
-            const tabTitle =
-              pHandles.length > 0
-                ? `${PLATFORM_META[p].label} · ${pHandles.join(", ")}`
-                : PLATFORM_META[p].label;
+            const label =
+              linkedProfiles.length > 0
+                ? `Add ${PLATFORM_META[p].label} profile`
+                : `Verify ${PLATFORM_META[p].label}`;
             return (
               <button
                 key={p}
                 type="button"
-                aria-label={tabTitle}
-                title={tabTitle}
+                aria-label={label}
+                aria-expanded={active}
+                title={label}
                 onClick={() => handleSelectPlatform(p)}
-                className={`relative inline-flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-lg transition-all cursor-pointer ${
+                className={`relative inline-flex items-center justify-center gap-1 py-2.5 px-2 rounded-lg transition-all cursor-pointer ${
                   active
                     ? "bg-white dark:bg-[#1a1a1a] text-black dark:text-white shadow-xs"
                     : "text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200"
                 }`}
               >
-                <PlatformIcon platform={p} className="w-4 h-4 shrink-0" />
                 {pBusy ? (
                   <Loader2
                     aria-label="Verifying"
                     className="w-3 h-3 animate-spin text-neutral-500 dark:text-neutral-400 shrink-0"
                   />
                 ) : (
-                  isLinked && (
-                    <span
-                      aria-label="Verified"
-                      className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"
-                    />
+                  linkedProfiles.length > 0 && (
+                    <Plus className="w-3 h-3 opacity-60 shrink-0" />
                   )
                 )}
+                <PlatformIcon platform={p} className="w-4 h-4 shrink-0" />
               </button>
             );
           })}
         </div>
 
-        {!formOpen ? (
-          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3.5 py-3 space-y-2">
-            <div className="space-y-1.5">
-              {platformProfiles.map((p) => {
-                const id = `${p.platform}:${p.handle}`;
-                return (
-                  <div
-                    key={id}
-                    className="flex items-center justify-between gap-2 text-xs"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                      <a
-                        href={p.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="font-semibold text-neutral-900 dark:text-white hover:underline inline-flex items-center gap-0.5 truncate"
-                      >
-                        <span className="truncate">{p.display}</span>
-                        <ArrowUpRight className="w-3 h-3 opacity-60 shrink-0" />
-                      </a>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={unlinkingKey === id}
-                      onClick={() => handleUnlink(p.platform, p.handle)}
-                      title={`Unlink ${p.display}`}
-                      aria-label={`Unlink ${p.display}`}
-                      className="p-1 text-neutral-400 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer disabled:opacity-50 shrink-0"
-                    >
-                      {unlinkingKey === id ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Trash2 className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
+        {globalNotice && (
+          <p className="text-xs text-emerald-700 dark:text-emerald-400 leading-relaxed">
+            {globalNotice}
+          </p>
+        )}
 
-            {error && (
-              <p className="text-xs text-rose-600 dark:text-rose-400 leading-relaxed">
-                {error}
-              </p>
-            )}
-
-            {platformNotice && (
-              <p className="text-xs text-emerald-700 dark:text-emerald-400 leading-relaxed">
-                {platformNotice}
-              </p>
-            )}
-
-            <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px]">
-              <span className="text-emerald-700 dark:text-emerald-400">
-                Verified on {meta.label}
-              </span>
-              <button
-                type="button"
-                onClick={() =>
-                  setShowFormForVerified((prev) => ({
-                    ...prev,
-                    [platform]: true,
-                  }))
-                }
-                className="text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white underline underline-offset-2 shrink-0 cursor-pointer"
-              >
-                Add another
-              </button>
-            </div>
-          </div>
-        ) : (
-          <form onSubmit={handleVerify} className="space-y-3">
+        {platform && meta && (
+          <form onSubmit={handleVerify} className="space-y-3 animate-fade-in">
             {postOnly && (
               <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
                 {platform === "linkedin"
@@ -617,16 +556,11 @@ export function VerifyFlow({
               type="text"
               value={inputValue}
               onChange={(e) => {
-                userInteractedRef.current = true;
                 const nextVal = e.target.value;
                 const detected = detectPlatformFromUrl(nextVal);
                 if (detected && detected !== platform) {
                   updateInput(detected, nextVal);
                   setPlatform(detected);
-                  setShowFormForVerified((prev) => ({
-                    ...prev,
-                    [detected]: true,
-                  }));
                 } else {
                   updateInput(platform, nextVal);
                 }
@@ -650,40 +584,18 @@ export function VerifyFlow({
               </div>
             )}
 
-            {notice && (
-              <p className="text-xs text-emerald-700 dark:text-emerald-400 leading-relaxed">
-                {notice}
-              </p>
-            )}
-
-            <div className="flex items-center gap-2">
-              <button
-                type="submit"
-                disabled={busy}
-                className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-black text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200 text-sm font-medium transition-colors disabled:opacity-60 cursor-pointer"
-              >
-                {busy ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <ShieldCheck className="w-4 h-4" />
-                )}
-                <span>Verify {meta.label}</span>
-              </button>
-              {isCurrentPlatformVerified && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setShowFormForVerified((prev) => ({
-                      ...prev,
-                      [platform]: false,
-                    }))
-                  }
-                  className="px-3.5 py-2.5 rounded-full border border-neutral-200 dark:border-neutral-800 text-xs font-medium text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white transition-colors cursor-pointer"
-                >
-                  Cancel
-                </button>
+            <button
+              type="submit"
+              disabled={busy}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-black text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200 text-sm font-medium transition-colors disabled:opacity-60 cursor-pointer"
+            >
+              {busy ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <ShieldCheck className="w-4 h-4" />
               )}
-            </div>
+              <span>Verify {meta.label}</span>
+            </button>
           </form>
         )}
       </div>
