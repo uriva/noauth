@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /auth
+Disallow: /v/
+
+Sitemap: https://noauth.uriv.me/sitemap.xml

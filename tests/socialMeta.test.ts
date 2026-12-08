@@ -72,6 +72,23 @@ describe("Static social preview assets & index.html", () => {
     expect(INDEX_HTML).toContain('<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />');
   });
 
+  it("ships real robots.txt, sitemap.xml, and llms.txt (not the SPA fallback)", () => {
+    const robots = readFileSync(resolve(ROOT, "public/robots.txt"), "utf8");
+    expect(robots).toContain("User-agent: *");
+    expect(robots).toContain("Sitemap: https://noauth.uriv.me/sitemap.xml");
+
+    const sitemap = readFileSync(resolve(ROOT, "public/sitemap.xml"), "utf8");
+    expect(sitemap).toContain("<loc>https://noauth.uriv.me/</loc>");
+    expect(sitemap).toContain("<loc>https://noauth.uriv.me/verify</loc>");
+    expect(sitemap).not.toContain("<loc>https://noauth.uriv.me/auth</loc>");
+
+    const llms = readFileSync(resolve(ROOT, "public/llms.txt"), "utf8");
+    expect(llms).toContain("# NoAuth");
+    expect(llms).toContain("https://noauth.uriv.me/api/verify");
+    expect(llms.toLowerCase()).toContain("free");
+    expect(llms).not.toContain("<!doctype html>");
+  });
+
   it("ships valid PNG preview assets under WhatsApp's 300KB limit", () => {
     const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
     for (const file of [

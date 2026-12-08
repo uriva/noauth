@@ -1,0 +1,46 @@
+# NoAuth
+
+> Put a post-quantum public key in your social bio. Sign in everywhere. Open source (MIT), free forever for users and developers: no paid tiers, no API paywall.
+
+NoAuth turns an existing Instagram, X/Twitter, Facebook, or LinkedIn bio (or a public post) into a verifiable, post-quantum identity. No OAuth apps, passwords, credit cards, or phone numbers.
+
+- Live site: https://noauth.uriv.me
+- Source code: https://github.com/uriva/noauth
+- License: MIT
+
+## How it works
+
+- Generates a hybrid NIST FIPS 204 ML-DSA-65 + Ed25519 keypair locally in the browser. Both signatures must verify.
+- The public key is bound to a social profile with a compact 54-character bio tag: `noauth:pq1:<43-char-sha256>`.
+- An Authenticator app QR pairing (RFC 6238 TOTP) unlocks an encrypted backup of the key on any device (AES-256-GCM + HKDF-SHA-256).
+- Drop-in sign-in: redirect or open a popup to `https://noauth.uriv.me/auth` with a challenge, then verify the returned signature and social identity in one API call.
+- Auth only: NoAuth returns only authentication status (`authenticated`, `publicKey`, `algorithm`, `postQuantum`, verified `(platform, handle)` bindings). It never stores or exposes scraped bios, names, photos, or posts.
+
+## Pricing
+
+Free forever. Getting an API key requires only an email, used solely for API change notices.
+
+## Use cases
+
+- Verify who you are talking to on WhatsApp or in DMs: https://noauth.uriv.me/verify lets anyone check that a person really owns the Instagram, X, Facebook, or LinkedIn profile they claim, via a one-time proof link.
+- Let users prove they own a social profile without OAuth gatekeepers, paid API tiers, or centralized login providers.
+- Give a free tier or quota tied to a real social profile instead of disposable emails, without credit cards or phone numbers.
+- Portable, passwordless sign-in across apps with one post-quantum key linked to one or more social handles.
+
+## Developer API
+
+Get an instant free API key (email only) at https://noauth.uriv.me/#developers or:
+
+```
+POST https://noauth.uriv.me/api/developers/register
+Content-Type: application/json
+{"email":"you@yourapp.com","appName":"Your App"}
+```
+
+- Look up a social handle's public key: `GET https://noauth.uriv.me/api/identity/twitter/<handle>` with header `X-API-Key: na_live_YOUR_API_KEY`
+- Look up all linked profiles for a public key: `GET https://noauth.uriv.me/api/key/<43-char-publicKey>`
+- Verify a post-quantum signature plus social ownership: `POST https://noauth.uriv.me/api/verify`
+
+## Self-hosting
+
+Cloudflare Workers + D1. See https://github.com/uriva/noauth for setup (`bun install`, migrations, `VAULT_ENCRYPTION_KEY` secret, deploy).
