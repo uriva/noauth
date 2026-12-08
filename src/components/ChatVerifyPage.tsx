@@ -386,7 +386,6 @@ export function ChatVerifyPage({
       ? new URLSearchParams(window.location.search)
       : new URLSearchParams();
 
-  const [context, setContext] = useState("");
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
@@ -500,9 +499,7 @@ export function ChatVerifyPage({
       const res = await fetch("/api/web/checks", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          context: context.trim() || undefined,
-        }),
+        body: JSON.stringify({}),
       });
       const data = (await res.json()) as {
         ok?: boolean;
@@ -1083,27 +1080,6 @@ export function ChatVerifyPage({
                   )}
 
                   <form onSubmit={handleCreateRequest} className="space-y-4">
-                    <div className="space-y-1.5">
-                      <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
-                        Your name or chat{" "}
-                        <span className="text-neutral-400 font-normal">
-                          (optional)
-                        </span>
-                      </label>
-                      <input
-                        type="text"
-                        maxLength={120}
-                        value={context}
-                        onChange={(e) => setContext(e.target.value)}
-                        placeholder="e.g. Maya on WhatsApp"
-                        className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0d0d0d] border border-neutral-200 dark:border-neutral-800 text-sm text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-600 focus:outline-none focus:border-black dark:focus:border-white transition-colors"
-                      />
-                      <p className="text-[11px] text-neutral-400 dark:text-neutral-500">
-                        Shown when they open the link so they know it&apos;s
-                        really you asking.
-                      </p>
-                    </div>
-
                     {createError && (
                       <p className="text-xs text-rose-600 dark:text-rose-400 leading-relaxed">
                         {createError}
