@@ -24,7 +24,6 @@ import {
 } from "../lib/clientCrypto";
 import { AuthenticatorUnlockForm } from "./AuthenticatorPanel";
 import {
-  ALL_PLATFORMS,
   PLATFORM_META,
   PlatformIcon,
   type Platform,
@@ -61,19 +60,6 @@ export interface PublicChatVerification {
   verifiedAt: number | null;
   isStaleProof: boolean;
 }
-
-const detectPlatformFromInput = (raw: string): Platform | null => {
-  const lower = raw.trim().toLowerCase();
-  if (/(?:instagram\.com|instagr\.am)\//i.test(lower)) return "instagram";
-  if (/(?:x\.com|twitter\.com)\//i.test(lower)) return "twitter";
-  if (/(?:facebook\.com|fb\.com)\//i.test(lower) || /^fb\//i.test(lower)) {
-    return "facebook";
-  }
-  if (/linkedin\.com\/in\//i.test(lower) || /^in\//i.test(lower)) {
-    return "linkedin";
-  }
-  return null;
-};
 
 const formatRelativeTime = (ts: number, now: number): string => {
   const diffSec = Math.max(0, Math.floor((now - ts) / 1000));
@@ -400,18 +386,6 @@ export function ChatVerifyPage({
       ? new URLSearchParams(window.location.search)
       : new URLSearchParams();
 
-  const initialPlatformParam = initialSearch.get("platform");
-  const initialPlatformValid: Platform =
-    initialPlatformParam === "instagram" ||
-    initialPlatformParam === "twitter" ||
-    initialPlatformParam === "facebook" ||
-    initialPlatformParam === "linkedin"
-      ? initialPlatformParam
-      : "twitter";
-
-  const [platform, setPlatform] = useState<Platform>(initialPlatformValid);
-  const [handle, setHandle] = useState(initialSearch.get("handle") ?? "");
-  const [anyProfile, setAnyProfile] = useState(false);
   const [context, setContext] = useState("");
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
@@ -430,6 +404,8 @@ export function ChatVerifyPage({
   const [proving, setProving] = useState(false);
   const [proveError, setProveError] = useState<string | null>(null);
   const [justConfirmed, setJustConfirmed] = useState(false);
+  const [selectedProfileIdx, setSelectedProfileIdx] = useState(0);
+  const [showLinkAnother, setShowLinkAnother] = useState(false);
   const [onboardTab, setOnboardTab] = useState<"setup" | "authenticator">(
     "setup",
   );
@@ -516,14 +492,6 @@ export function ChatVerifyPage({
     return () => window.clearInterval(timer);
   }, []);
 
-  const handleInputChange = (val: string) => {
-    setHandle(val);
-    const detected = detectPlatformFromInput(val);
-    if (detected && detected !== platform) {
-      setPlatform(detected);
-    }
-  };
-
   const handleCreateRequest = async (e: React.FormEvent) => {
     e.preventDefault();
     setCreateError(null);
@@ -532,15 +500,9 @@ export function ChatVerifyPage({
       const res = await fetch("/api/web/checks", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(
-          anyProfile
-            ? { context: context.trim() || undefined }
-            : {
-                platform,
-                handle: handle.trim(),
-                context: context.trim() || undefined,
-              },
-        ),
+        body: JSON.stringify({
+          context: context.trim() || undefined,
+        }),
       });
       const data = (await res.json()) as {
         ok?: boolean;
@@ -596,7 +558,7 @@ export function ChatVerifyPage({
                 p.platform === activeCheck.expectedPlatform &&
                 p.handle === activeCheck.expectedHandle,
             )
-          : profiles[0];
+          : profiles[selectedProfileIdx] ?? profiles[0];
 
       const res = await fetch(
         `/api/web/checks/${encodeURIComponent(activeCheck.id)}/prove`,
@@ -644,13 +606,14 @@ export function ChatVerifyPage({
             p.platform === activeCheck.expectedPlatform &&
             p.handle === activeCheck.expectedHandle,
         ) ?? null
-      : profiles[0] ?? null;
+      : profiles[selectedProfileIdx] ?? profiles[0] ?? null;
 
   const canConfirmNow = Boolean(
     keypair &&
       activeCheck &&
       activeCheck.status === "pending" &&
-      matchingLocalProfile,
+      matchingLocalProfile &&
+      !showLinkAnother,
   );
 
   const requestShareMessage = activeCheck
@@ -833,15 +796,51 @@ export function ChatVerifyPage({
                 </div>
               ) : canConfirmNow && matchingLocalProfile ? (
                 <section className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-5 space-y-4">
-                  <div className="flex items-center gap-2 text-xs text-neutral-600 dark:text-neutral-300">
-                    <BadgeCheck className="w-4 h-4 text-sky-500 shrink-0" />
-                    <span>
-                      Ready to confirm as{" "}
-                      <strong className="text-neutral-900 dark:text-white">
-                        {matchingLocalProfile.display}
-                      </strong>
-                    </span>
-                  </div>
+                  {!activeCheck.expectedPlatform && profiles.length > 1 ? (
+                    <div className="space-y-2">
+                      <div className="text-xs font-semibold text-neutral-900 dark:text-white">
+                        Choose which profile to confirm
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {profiles.map((p, idx) => {
+                          const selected =
+                            p.platform === matchingLocalProfile.platform &&
+                            p.handle === matchingLocalProfile.handle;
+                          return (
+                            <button
+                              key={`${p.platform}-${p.handle}`}
+                              type="button"
+                              onClick={() => {
+                                setSelectedProfileIdx(idx);
+                                setProveError(null);
+                              }}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-medium transition-colors cursor-pointer ${
+                                selected
+                                  ? "border-black dark:border-white bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                                  : "border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300 hover:border-black dark:hover:border-white"
+                              }`}
+                            >
+                              <PlatformIcon
+                                platform={p.platform}
+                                className="w-3.5 h-3.5"
+                              />
+                              <span>{p.display}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2 text-xs text-neutral-600 dark:text-neutral-300">
+                      <BadgeCheck className="w-4 h-4 text-sky-500 shrink-0" />
+                      <span>
+                        Ready to confirm as{" "}
+                        <strong className="text-neutral-900 dark:text-white">
+                          {matchingLocalProfile.display}
+                        </strong>
+                      </span>
+                    </div>
+                  )}
 
                   {proveError && (
                     <p className="text-xs text-rose-600 dark:text-rose-400 leading-relaxed">
@@ -864,9 +863,35 @@ export function ChatVerifyPage({
                       Yes, confirm I own {matchingLocalProfile.display}
                     </span>
                   </button>
+
+                  {!activeCheck.expectedPlatform && (
+                    <div className="text-center">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowLinkAnother(true);
+                          setProveError(null);
+                        }}
+                        className="text-[11px] text-neutral-400 hover:text-neutral-700 dark:text-neutral-500 dark:hover:text-neutral-200 underline underline-offset-2 cursor-pointer"
+                      >
+                        Use a different profile
+                      </button>
+                    </div>
+                  )}
                 </section>
               ) : (
                 <section className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-5 space-y-4">
+                  {showLinkAnother && profiles.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowLinkAnother(false)}
+                      className="inline-flex items-center gap-1 text-xs text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white transition-colors cursor-pointer"
+                    >
+                      <ArrowLeft className="w-3 h-3" />
+                      <span>Back to my linked profiles</span>
+                    </button>
+                  )}
+
                   {profiles.length > 0 && activeCheck.expectedDisplay && (
                     <div className="rounded-xl bg-neutral-50 dark:bg-[#161616] border border-neutral-200/80 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-600 dark:text-neutral-300 leading-relaxed">
                       This browser is linked to{" "}
@@ -918,6 +943,7 @@ export function ChatVerifyPage({
                         }) => {
                           onKeypairChange(unlockedKp);
                           onUnifiedChange(unlockedUnified);
+                          setShowLinkAnother(false);
                         }}
                       />
                     </div>
@@ -943,7 +969,10 @@ export function ChatVerifyPage({
                         }
                         initialHandle={activeCheck.expectedHandle ?? undefined}
                         onKeypairChange={onKeypairChange}
-                        onUnifiedChange={onUnifiedChange}
+                        onUnifiedChange={(next) => {
+                          onUnifiedChange(next);
+                          setShowLinkAnother(false);
+                        }}
                         onRefreshUnified={onRefreshUnified}
                         compact
                       />
@@ -963,8 +992,8 @@ export function ChatVerifyPage({
                 Verify who you&apos;re talking to.
               </h1>
               <p className="text-sm text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                Choose their network and handle below, then send them a one-time
-                link. Only the real owner of that profile can confirm it.
+                Send them a one-time link. They confirm a social profile they
+                own, and you see the verified result right here.
               </p>
             </div>
 
@@ -1006,16 +1035,18 @@ export function ChatVerifyPage({
                       Send this link in your chat
                     </div>
                     <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                      Only the real owner of{" "}
                       {activeCheck.expectedDisplay ? (
-                        <strong className="text-neutral-800 dark:text-neutral-200">
-                          {activeCheck.expectedDisplay}
-                        </strong>
+                        <>
+                          Only the real owner of{" "}
+                          <strong className="text-neutral-800 dark:text-neutral-200">
+                            {activeCheck.expectedDisplay}
+                          </strong>{" "}
+                          can pass this check.
+                        </>
                       ) : (
-                        "that profile"
+                        "They'll confirm a social profile they own."
                       )}{" "}
-                      can pass this check. This screen updates automatically the
-                      moment they confirm.
+                      This screen updates automatically the moment they confirm.
                     </p>
                   </div>
 
@@ -1052,55 +1083,6 @@ export function ChatVerifyPage({
                   )}
 
                   <form onSubmit={handleCreateRequest} className="space-y-4">
-                    {!anyProfile ? (
-                      <div className="space-y-2.5">
-                        <label className="block text-xs font-semibold text-neutral-900 dark:text-white">
-                          Who do they claim to be?
-                        </label>
-
-                        <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-neutral-100 dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800">
-                          {ALL_PLATFORMS.map((p) => {
-                            const active = platform === p;
-                            return (
-                              <button
-                                key={p}
-                                type="button"
-                                onClick={() => {
-                                  setPlatform(p);
-                                  setCreateError(null);
-                                }}
-                                className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-xs font-medium transition-all cursor-pointer ${
-                                  active
-                                    ? "bg-white dark:bg-[#1a1a1a] text-black dark:text-white shadow-xs"
-                                    : "text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200"
-                                }`}
-                              >
-                                <PlatformIcon
-                                  platform={p}
-                                  className="w-3.5 h-3.5 shrink-0"
-                                />
-                                <span>{PLATFORM_META[p].shortLabel}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-
-                        <input
-                          type="text"
-                          value={handle}
-                          onChange={(e) => handleInputChange(e.target.value)}
-                          placeholder={PLATFORM_META[platform].placeholder}
-                          required
-                          className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0d0d0d] border border-neutral-200 dark:border-neutral-800 text-sm text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-600 focus:outline-none focus:border-black dark:focus:border-white transition-colors"
-                        />
-                      </div>
-                    ) : (
-                      <div className="rounded-xl bg-neutral-50 dark:bg-[#141414] border border-neutral-200 dark:border-neutral-800 px-3.5 py-2.5 text-xs text-neutral-600 dark:text-neutral-300">
-                        They&apos;ll be able to prove any Instagram, X,
-                        Facebook, or LinkedIn profile they own.
-                      </div>
-                    )}
-
                     <div className="space-y-1.5">
                       <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
                         Your name or chat{" "}
@@ -1140,21 +1122,6 @@ export function ChatVerifyPage({
                       )}
                       <span>Create verification link</span>
                     </button>
-
-                    <div className="text-center">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAnyProfile((v) => !v);
-                          setCreateError(null);
-                        }}
-                        className="text-[11px] text-neutral-400 hover:text-neutral-700 dark:text-neutral-500 dark:hover:text-neutral-200 underline underline-offset-2 cursor-pointer"
-                      >
-                        {anyProfile
-                          ? "Specify the exact profile they claim to own"
-                          : "Not sure of their handle? Let them verify any profile"}
-                      </button>
-                    </div>
                   </form>
                 </section>
               )}

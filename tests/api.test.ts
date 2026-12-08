@@ -849,6 +849,121 @@ describe("NoAuth Post-Quantum Worker API & Authenticator Vault", () => {
     expect(openProofRes.status).toBe(200);
   });
 
+  it("lets sender create a check without picking a profile and lets prover choose which linked profile to share", async () => {
+    const db = createMockD1();
+    const env: Env = {
+      DB: db,
+      PUBLIC_BASE_URL: "https://noauth.uriv.me",
+    };
+
+    const owner = await makePQKeypair();
+    const bioTag = formatBioTag(owner.keyId, "ml-dsa-65+ed25519");
+
+    const mockFetcher: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("api.fxtwitter.com/urivalev")) {
+        return new Response(
+          JSON.stringify({
+            user: { name: "Uri", description: `Builder · ${bioTag}` },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("instagram.com/urigami/")) {
+        return new Response(
+          `<html><head>
+            <meta property="og:title" content="Uri IG (@urigami) • Instagram photos and videos" />
+            <meta name="description" content='1K Followers - Uri IG (@urigami) on Instagram: "Photos ${bioTag}"' />
+          </head></html>`,
+          { status: 200, headers: { "Content-Type": "text/html" } },
+        );
+      }
+      return new Response("", { status: 404 });
+    };
+
+    const app = createApp({ fetcher: mockFetcher });
+
+    // Owner links two profiles (X + Instagram)
+    for (const item of [
+      { platform: "twitter", handle: "urivalev" },
+      { platform: "instagram", handle: "urigami" },
+    ]) {
+      const res = await app.request(
+        "https://noauth.uriv.me/api/web/verify-profile",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ...item,
+            publicKey: owner.keyId,
+            fullPublicKey: owner.fullPublicKey,
+          }),
+        },
+        env,
+      );
+      expect(res.status).toBe(200);
+    }
+
+    // Sender creates a check without picking platform or handle
+    const createRes = await app.request(
+      "https://noauth.uriv.me/api/web/checks",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ context: "Maya on WhatsApp" }),
+      },
+      env,
+    );
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as {
+      ok: boolean;
+      check: {
+        id: string;
+        expectedPlatform: string | null;
+        expectedHandle: string | null;
+        challenge: string;
+      };
+    };
+    expect(created.check.expectedPlatform).toBeNull();
+    expect(created.check.expectedHandle).toBeNull();
+
+    // Prover chooses to confirm their Instagram profile only
+    const sig = await owner.sign(created.check.challenge);
+    const proveRes = await app.request(
+      `https://noauth.uriv.me/api/web/checks/${created.check.id}/prove`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          publicKey: owner.keyId,
+          fullPublicKey: owner.fullPublicKey,
+          platform: "instagram",
+          handle: "urigami",
+          signature: sig,
+        }),
+      },
+      env,
+    );
+    expect(proveRes.status).toBe(200);
+    const proved = (await proveRes.json()) as {
+      ok: boolean;
+      check: {
+        status: string;
+        verifiedPlatform: string;
+        verifiedHandle: string;
+        verifiedProfiles: Array<{ platform: string; handle: string }>;
+      };
+    };
+    expect(proved.check.status).toBe("verified");
+    expect(proved.check.verifiedPlatform).toBe("instagram");
+    expect(proved.check.verifiedHandle).toBe("urigami");
+    expect(proved.check.verifiedProfiles).toHaveLength(1);
+    expect(proved.check.verifiedProfiles[0]).toMatchObject({
+      platform: "instagram",
+      handle: "urigami",
+    });
+  });
+
   it("accepts bare usernames and @usernames on LinkedIn and Facebook, including short handles", () => {
     expect(validateLinkedIn("jane-doe")).toMatchObject({
       valid: true,
