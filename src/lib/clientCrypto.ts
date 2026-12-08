@@ -140,7 +140,7 @@ export const loadOrCreateKeypair = async (): Promise<StoredPQKeypair> => {
   return fresh;
 };
 
-export const importSecretBackup = async (
+export const parseSecretBackup = async (
   raw: string,
 ): Promise<StoredPQKeypair> => {
   const cleaned = raw.trim().replace(/^noauth_pq_sk:/i, "");
@@ -189,7 +189,7 @@ export const importSecretBackup = async (
   const publicKey = await computeHybridKeyId(edPkBytes, pqKeys.publicKey);
   const fullPublicKey = `pq1:${ed25519PublicKey}.${mlDsa65PublicKey}`;
 
-  const kp: StoredPQKeypair = {
+  return {
     version: "pq1",
     algorithm: "ml-dsa-65+ed25519",
     publicKey,
@@ -200,8 +200,37 @@ export const importSecretBackup = async (
     mlDsa65PublicKey,
     createdAt: Date.now(),
   };
+};
+
+export const importSecretBackup = async (
+  raw: string,
+): Promise<StoredPQKeypair> => {
+  const kp = await parseSecretBackup(raw);
   saveStoredKeypair(kp);
   return kp;
+};
+
+const TRANSFER_HASH_PREFIX = "import=";
+
+export const buildTransferUrl = (
+  origin: string,
+  kp: StoredPQKeypair,
+): string =>
+  `${origin.replace(/\/+$/, "")}/#${TRANSFER_HASH_PREFIX}${encodeURIComponent(
+    formatSecretBackup(kp),
+  )}`;
+
+export const extractImportSecretFromHash = (hash: string): string | null => {
+  const cleaned = hash.replace(/^#/, "").trim();
+  if (!cleaned.startsWith(TRANSFER_HASH_PREFIX)) return null;
+  const rawValue = cleaned.slice(TRANSFER_HASH_PREFIX.length);
+  if (!rawValue) return null;
+  try {
+    const decoded = decodeURIComponent(rawValue).trim();
+    return decoded.length > 0 ? decoded : null;
+  } catch {
+    return rawValue.trim() || null;
+  }
 };
 
 // ML-DSA-65 key derivation from the 32-byte seed is deterministic, so cache

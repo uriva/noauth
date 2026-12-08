@@ -21,6 +21,13 @@ import {
   encryptVaultSecret,
   verifyTotpCode,
 } from "../worker/lib/totp";
+import {
+  buildTransferUrl,
+  extractImportSecretFromHash,
+  formatSecretBackup,
+  generatePQKeypair,
+  parseSecretBackup,
+} from "../src/lib/clientCrypto";
 
 const makeHybridKeypair = async () => {
   const edKp = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
@@ -188,5 +195,27 @@ describe("Post-Quantum Hybrid (ML-DSA-65 + Ed25519) & TOTP crypto", () => {
     expect(
       await decryptVaultSecret(encrypted, "wrong-key", "backup:abc"),
     ).toBeNull();
+  });
+
+  it("roundtrips QR device transfer URLs through URL fragment without losing key identity", async () => {
+    const kp = await generatePQKeypair();
+    const url = buildTransferUrl("https://noauth.uriv.me/", kp);
+    const parsedUrl = new URL(url);
+    expect(parsedUrl.origin).toBe("https://noauth.uriv.me");
+    expect(parsedUrl.pathname).toBe("/");
+    expect(parsedUrl.search).toBe("");
+    expect(parsedUrl.hash.startsWith("#import=")).toBe(true);
+
+    const extracted = extractImportSecretFromHash(parsedUrl.hash);
+    expect(extracted).toBe(formatSecretBackup(kp));
+
+    const restored = await parseSecretBackup(extracted!);
+    expect(restored.publicKey).toBe(kp.publicKey);
+    expect(restored.fullPublicKey).toBe(kp.fullPublicKey);
+    expect(restored.ed25519PrivateSeed).toBe(kp.ed25519PrivateSeed);
+    expect(restored.mlDsa65Seed).toBe(kp.mlDsa65Seed);
+
+    expect(extractImportSecretFromHash("#developers")).toBeNull();
+    expect(extractImportSecretFromHash("")).toBeNull();
   });
 });

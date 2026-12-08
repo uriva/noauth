@@ -28,6 +28,7 @@ import {
   AuthenticatorPairPanel,
   AuthenticatorUnlockForm,
 } from "./AuthenticatorPanel";
+import { DeviceTransferPanel } from "./DeviceTransferPanel";
 import {
   ALL_PLATFORMS,
   isPostFirstPlatform,
@@ -116,9 +117,9 @@ export function VerifyFlow({
   unifiedRef.current = unified;
 
   // Progressive disclosure drawers
-  const [drawer, setDrawer] = useState<"none" | "pair" | "unlock" | "backup">(
-    "none",
-  );
+  const [drawer, setDrawer] = useState<
+    "none" | "transfer" | "pair" | "unlock" | "backup"
+  >("none");
   const [copiedSecret, setCopiedSecret] = useState(false);
   const [importInput, setImportInput] = useState("");
   const [keyError, setKeyError] = useState<string | null>(null);
@@ -177,7 +178,7 @@ export function VerifyFlow({
   const formOpen =
     !isCurrentPlatformVerified || Boolean(showFormForVerified[platform]);
 
-  const toggleDrawer = (next: "pair" | "unlock" | "backup") => {
+  const toggleDrawer = (next: "transfer" | "pair" | "unlock" | "backup") => {
     setDrawer((cur) => (cur === next ? "none" : next));
     setKeyError(null);
   };
@@ -432,9 +433,51 @@ export function VerifyFlow({
             onClick={() => toggleDrawer("unlock")}
             className="ml-auto underline underline-offset-2 hover:text-black dark:hover:text-white cursor-pointer"
           >
-            {compact ? "Unlock existing key" : "Already set up? Unlock on this device"}
+            {compact
+              ? "Restore existing account"
+              : "Already have an account? Restore with Authenticator"}
           </button>
         </div>
+
+        {drawer === "unlock" && (
+          <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0b0b0b] p-3.5 space-y-3 animate-fade-in">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-900 dark:text-white">
+                <Smartphone className="w-3.5 h-3.5" />
+                <span>Restore account with Authenticator app</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setDrawer("none")}
+                className="text-[11px] text-neutral-400 hover:text-black dark:hover:text-white cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+            <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
+              Use this if you already set up NoAuth on another device and paired
+              an Authenticator app. Or scan the{" "}
+              <span className="font-medium text-neutral-700 dark:text-neutral-300">
+                Copy to mobile
+              </span>{" "}
+              QR on your other device.
+            </p>
+            <AuthenticatorUnlockForm
+              onUnlocked={({
+                keypair: unlockedKp,
+                unified: unlockedUnified,
+              }) => {
+                onKeypairChange(unlockedKp);
+                unifiedRef.current = unlockedUnified;
+                onUnifiedChange(unlockedUnified);
+                setDrawer("none");
+                setGlobalNotice(
+                  "Restored your account via Authenticator app!",
+                );
+              }}
+            />
+          </div>
+        )}
       </div>
 
       {/* Step 2: Crush Swipe-style 4-platform selector */}
@@ -704,9 +747,6 @@ export function VerifyFlow({
                       <span>{p.display}</span>
                       <ArrowUpRight className="w-3 h-3 opacity-60" />
                     </a>
-                    <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-900 text-neutral-500 dark:text-neutral-400">
-                      {p.source}
-                    </span>
                   </div>
                   <button
                     type="button"
@@ -728,9 +768,22 @@ export function VerifyFlow({
         </div>
       )}
 
-      {/* Progressive disclosure bar: Authenticator App QR / Unlock / Secret backup */}
+      {/* Progressive disclosure bar: Copy to mobile QR / Authenticator App QR / Secret backup */}
       <div className="pt-3 border-t border-neutral-100 dark:border-neutral-800/80 space-y-3">
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => toggleDrawer("transfer")}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-medium transition-colors cursor-pointer ${
+              drawer === "transfer"
+                ? "border-black dark:border-white text-black dark:text-white"
+                : "border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:border-black dark:hover:border-white"
+            }`}
+          >
+            <Smartphone className="w-3.5 h-3.5" />
+            <span>Copy to mobile</span>
+          </button>
+
           <button
             type="button"
             onClick={() => toggleDrawer("pair")}
@@ -769,41 +822,14 @@ export function VerifyFlow({
           </button>
         </div>
 
+        {drawer === "transfer" && <DeviceTransferPanel keypair={keypair} />}
+
         {drawer === "pair" && (
           <AuthenticatorPairPanel
             keypair={keypair}
             unified={unified}
             onPaired={() => onRefreshUnified?.(keypair.publicKey)}
           />
-        )}
-
-        {drawer === "unlock" && (
-          <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-[#141414] p-4 space-y-3 animate-fade-in">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-900 dark:text-white">
-                <Smartphone className="w-3.5 h-3.5" />
-                <span>Unlock with Authenticator app</span>
-              </span>
-              <button
-                type="button"
-                onClick={() => setDrawer("none")}
-                className="text-[11px] text-neutral-400 hover:text-black dark:hover:text-white cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-            <AuthenticatorUnlockForm
-              onUnlocked={({ keypair: unlockedKp, unified: unlockedUnified }) => {
-                onKeypairChange(unlockedKp);
-                unifiedRef.current = unlockedUnified;
-                onUnifiedChange(unlockedUnified);
-                setDrawer("none");
-                setGlobalNotice(
-                  "Unlocked your post-quantum identity via Authenticator app!",
-                );
-              }}
-            />
-          </div>
         )}
 
         {drawer === "backup" && (

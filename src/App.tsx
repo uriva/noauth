@@ -16,7 +16,11 @@ import {
   UserCheck,
 } from "lucide-react";
 import {
+  extractImportSecretFromHash,
   loadOrCreateKeypair,
+  loadStoredKeypair,
+  parseSecretBackup,
+  saveStoredKeypair,
   signMessageWithKeypair,
   type StoredPQKeypair,
 } from "./lib/clientCrypto";
@@ -74,6 +78,10 @@ export function App() {
   const [keypair, setKeypair] = useState<StoredPQKeypair | null>(null);
   const [keyError, setKeyError] = useState<string | null>(null);
   const [unified, setUnified] = useState<UnifiedIdentity | null>(null);
+  const [transferNotice, setTransferNotice] = useState<string | null>(null);
+  const [transferError, setTransferError] = useState<string | null>(null);
+  const [pendingTransferKeypair, setPendingTransferKeypair] =
+    useState<StoredPQKeypair | null>(null);
 
   useEffect(() => {
     const onPopState = () => setPathname(window.location.pathname);
@@ -127,11 +135,79 @@ export function App() {
 
   useEffect(() => {
     let cancelled = false;
-    loadOrCreateKeypair()
-      .then((kp) => {
+
+    const handleIncomingHashImport = async (
+      existingKp: StoredPQKeypair | null,
+    ): Promise<StoredPQKeypair | null> => {
+      if (typeof window === "undefined") return null;
+      const secret = extractImportSecretFromHash(window.location.hash);
+      if (!secret) return null;
+
+      // Immediately strip the secret fragment from the URL & browser history.
+      window.history.replaceState(
+        null,
+        "",
+        window.location.pathname + window.location.search,
+      );
+
+      try {
+        const incoming = await parseSecretBackup(secret);
+        if (cancelled) return null;
+        if (existingKp && existingKp.publicKey === incoming.publicKey) {
+          setTransferError(null);
+          setTransferNotice("This account is already active on this device.");
+          return existingKp;
+        }
+        // Only ask for confirmation if the device already holds a verified account.
+        if (existingKp) {
+          try {
+            const checkRes = await fetch(
+              `/api/web/key/${encodeURIComponent(existingKp.publicKey)}`,
+            );
+            if (checkRes.ok) {
+              const existingUnified = (await checkRes.json()) as UnifiedIdentity;
+              if (existingUnified.profiles.length > 0) {
+                if (!cancelled) {
+                  setTransferError(null);
+                  setPendingTransferKeypair(incoming);
+                }
+                return existingKp;
+              }
+            }
+          } catch {
+            // If network check fails on a fresh device, proceed with import
+          }
+        }
+        saveStoredKeypair(incoming);
+        if (!cancelled) {
+          setTransferError(null);
+          setTransferNotice("Account copied to this device.");
+        }
+        return incoming;
+      } catch (err) {
+        if (!cancelled) {
+          setTransferError(
+            err instanceof Error
+              ? err.message
+              : "Invalid transfer QR link.",
+          );
+        }
+        return null;
+      }
+    };
+
+    const boot = async () => {
+      const storedBefore = loadStoredKeypair();
+      const imported = await handleIncomingHashImport(storedBefore);
+      if (cancelled) return;
+      if (imported) {
+        setKeypair(imported);
+        return;
+      }
+      try {
+        const kp = await loadOrCreateKeypair();
         if (!cancelled) setKeypair(kp);
-      })
-      .catch((err) => {
+      } catch (err) {
         if (!cancelled) {
           setKeyError(
             err instanceof Error
@@ -139,9 +215,24 @@ export function App() {
               : "Your browser does not support Web Crypto Ed25519 yet.",
           );
         }
+      }
+    };
+
+    const onHashChange = () => {
+      const current = loadStoredKeypair();
+      void handleIncomingHashImport(current).then((next) => {
+        if (!cancelled && next && next.publicKey !== current?.publicKey) {
+          setKeypair(next);
+          setUnified(null);
+        }
       });
+    };
+
+    void boot();
+    window.addEventListener("hashchange", onHashChange);
     return () => {
       cancelled = true;
+      window.removeEventListener("hashchange", onHashChange);
     };
   }, []);
 
@@ -291,6 +382,71 @@ export function App() {
       </header>
 
       <main className="w-full max-w-xl mx-auto flex-1 px-6 py-10 space-y-8">
+        {pendingTransferKeypair && (
+          <div className="rounded-2xl border border-amber-300/80 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 p-4 space-y-3 animate-fade-in">
+            <div className="space-y-1">
+              <div className="text-xs font-semibold text-amber-950 dark:text-amber-100">
+                Replace account on this device?
+              </div>
+              <p className="text-xs text-amber-900/80 dark:text-amber-200/80 leading-relaxed">
+                This device already has verified profiles linked. Replacing it
+                will switch this browser to the account from the QR code.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  saveStoredKeypair(pendingTransferKeypair);
+                  setKeypair(pendingTransferKeypair);
+                  setUnified(null);
+                  setPendingTransferKeypair(null);
+                  setTransferNotice("Account copied to this device.");
+                }}
+                className="px-3.5 py-1.5 rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] text-xs font-medium cursor-pointer"
+              >
+                Replace account
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingTransferKeypair(null)}
+                className="px-3.5 py-1.5 rounded-full border border-amber-300 dark:border-amber-800 text-xs font-medium text-amber-900 dark:text-amber-200 cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+
+        {transferNotice && (
+          <div className="rounded-2xl border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/25 px-4 py-3 flex items-center justify-between gap-3 text-xs text-emerald-900 dark:text-emerald-200 animate-fade-in">
+            <div className="flex items-center gap-2">
+              <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>{transferNotice}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTransferNotice(null)}
+              className="text-[11px] underline underline-offset-2 cursor-pointer hover:opacity-80"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {transferError && (
+          <div className="rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 px-4 py-3 flex items-center justify-between gap-3 text-xs text-rose-700 dark:text-rose-300 animate-fade-in">
+            <span>{transferError}</span>
+            <button
+              type="button"
+              onClick={() => setTransferError(null)}
+              className="text-[11px] underline underline-offset-2 cursor-pointer hover:opacity-80"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {isAuthRoute ? (
           <div className="w-full max-w-md mx-auto">
             <AuthSection
