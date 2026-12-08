@@ -268,16 +268,7 @@ export function App() {
   const themeLabel =
     theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
 
-  if (pathname === "/docs" || pathname.startsWith("/docs/")) {
-    return (
-      <DocsPage
-        theme={theme}
-        onToggleTheme={toggleTheme}
-        onNavigateHome={() => navigate("/")}
-      />
-    );
-  }
-
+  const isDocsRoute = pathname === "/docs" || pathname.startsWith("/docs/");
   const isAuthRoute = pathname === "/auth" || pathname.startsWith("/auth/");
 
   const chatCheckMatch = pathname.match(/^\/v\/([A-Za-z0-9_-]{6,32})\/?$/);
@@ -326,11 +317,16 @@ export function App() {
         <div className="flex items-center gap-1.5">
           <a
             href="/docs"
+            aria-current={isDocsRoute ? "page" : undefined}
             onClick={(e) => {
               e.preventDefault();
               navigate("/docs");
             }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-neutral-200 dark:border-neutral-800 hover:border-black dark:hover:border-white text-xs font-medium transition-colors"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-medium transition-colors ${
+              isDocsRoute
+                ? "border-black bg-black text-white dark:border-white dark:bg-white dark:text-[#0a0a0a]"
+                : "border-neutral-200 dark:border-neutral-800 hover:border-black dark:hover:border-white"
+            }`}
           >
             <Code2 className="w-3.5 h-3.5" />
             <span>Docs</span>
@@ -428,7 +424,9 @@ export function App() {
           </div>
         )}
 
-        {isAuthRoute ? (
+        {isDocsRoute ? (
+          <DocsPage />
+        ) : isAuthRoute ? (
           <div className="w-full max-w-md mx-auto">
             <AuthSection
               keypair={keypair}
