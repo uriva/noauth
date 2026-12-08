@@ -119,7 +119,7 @@ export function App() {
         : "Sign in with NoAuth";
     } else if (!/^\/v\/[A-Za-z0-9_-]{6,32}\/?$/.test(pathname)) {
       document.title =
-        "NoAuth — Put a public key in your bio. Sign in everywhere.";
+        "NoAuth — Put a tag in your bio. Prove it's you everywhere.";
     }
   }, [pathname]);
 
@@ -304,24 +304,15 @@ export function App() {
         {/* Crisp Hero */}
         <section className="space-y-4">
           <p className="text-xs font-medium uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
-            Post-quantum · Open source · Free forever
+            Free · Open source
           </p>
           <h1 className="text-4xl sm:text-5xl font-semibold tracking-tight leading-[1.08] text-[#0a0a0a] dark:text-white">
-            Put a public key in your bio. Sign in everywhere.
+            Put a tag in your bio. Prove it&apos;s you everywhere.
           </h1>
           <p className="text-base text-neutral-500 dark:text-neutral-400 leading-relaxed max-w-lg">
-            Drop one 54-character post-quantum key into your Instagram, X,
-            Facebook, or LinkedIn bio, scan the QR with your Authenticator app,
-            and sign in anywhere.{" "}
-            <a
-              href="https://github.com/uriva/noauth"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-neutral-700 dark:text-neutral-200 underline underline-offset-2 hover:text-black dark:hover:text-white transition-colors"
-            >
-              Open source
-            </a>{" "}
-            and free forever for users and developers.
+            Add one short tag to your Instagram, X, Facebook, or LinkedIn bio.
+            Then sign in to apps, or prove in a chat that the profile is
+            really yours. Free and open source.
           </p>
 
           <div>
@@ -366,39 +357,82 @@ export function App() {
             </div>
 
             {openInfo === "how" && (
-              <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-2.5 animate-fade-in">
-                {[
-                  {
-                    step: "01",
-                    title: "Post-quantum key",
-                    body: "Hybrid ML-DSA-65 (FIPS 204) + Ed25519 generated locally in your browser.",
-                  },
-                  {
-                    step: "02",
-                    title: "Bio + Authenticator",
-                    body: "Paste your tag in your bio and scan the QR with Google Authenticator, Apple Passwords, or 1Password.",
-                  },
-                  {
-                    step: "03",
-                    title: "Free forever API",
-                    body: "Apps like Crush verify your identity in 1 call—no OAuth apps, passwords, or paywalls.",
-                  },
-                ].map((item) => (
-                  <div
-                    key={item.step}
-                    className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-[#111111] p-3.5 space-y-1"
-                  >
-                    <div className="font-mono-code text-[11px] text-neutral-400 dark:text-neutral-500">
-                      {item.step}
+              <div className="mt-3 space-y-2.5 animate-fade-in">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {[
+                    {
+                      step: "01",
+                      title: "Add the tag",
+                      body: "Copy your tag into your bio on Instagram, X, Facebook, or LinkedIn.",
+                    },
+                    {
+                      step: "02",
+                      title: "Back it up",
+                      body: "Scan a code with your Authenticator app, so you can sign in from any device.",
+                    },
+                    {
+                      step: "03",
+                      title: "Sign in or send proof",
+                      body: "Apps check you in one step, or send a proof link in WhatsApp and DMs.",
+                    },
+                  ].map((item) => (
+                    <div
+                      key={item.step}
+                      className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-[#111111] p-3.5 space-y-1"
+                    >
+                      <div className="font-mono-code text-[11px] text-neutral-400 dark:text-neutral-500">
+                        {item.step}
+                      </div>
+                      <div className="text-xs font-semibold text-neutral-900 dark:text-white">
+                        {item.title}
+                      </div>
+                      <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                        {item.body}
+                      </p>
                     </div>
-                    <div className="text-xs font-semibold text-neutral-900 dark:text-white">
-                      {item.title}
-                    </div>
-                    <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                      {item.body}
-                    </p>
-                  </div>
-                ))}
+                  ))}
+                </div>
+                <details className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-[#111111] p-3.5">
+                  <summary className="text-xs font-semibold text-neutral-900 dark:text-white cursor-pointer">
+                    Technical details
+                  </summary>
+                  <ul className="mt-2 space-y-1.5 text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed list-disc pl-4">
+                    <li>
+                      Hybrid post-quantum key (ML-DSA-65, NIST FIPS 204, plus
+                      Ed25519), generated in your browser. Both signatures
+                      must verify.
+                    </li>
+                    <li>
+                      Your tag is 54 characters:{" "}
+                      <span className="font-mono-code">noauth:pq1:…</span>
+                    </li>
+                    <li>
+                      Authenticator backup: a TOTP code unlocks an
+                      AES-256-GCM encrypted backup of your key.
+                    </li>
+                    <li>
+                      Developers: free API key by email.{" "}
+                      <span className="font-mono-code">
+                        GET /api/identity/:platform/:handle
+                      </span>{" "}
+                      and{" "}
+                      <span className="font-mono-code">POST /api/verify</span>{" "}
+                      return authentication status only, never profile data.
+                    </li>
+                    <li>
+                      Self-host on Cloudflare Workers + D1. MIT licensed.
+                      Source:{" "}
+                      <a
+                        href="https://github.com/uriva/noauth"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="underline underline-offset-2 hover:text-black dark:hover:text-white"
+                      >
+                        github.com/uriva/noauth
+                      </a>
+                    </li>
+                  </ul>
+                </details>
               </div>
             )}
 
@@ -482,8 +516,8 @@ export function App() {
                   Set up your identity
                 </h2>
                 <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                  Link one or more profiles under your post-quantum key, then
-                  pair an Authenticator app to sign in from any device.
+                  Link your profiles, then back them up with your
+                  Authenticator app.
                 </p>
               </div>
               {unified && unified.profiles.length > 0 && (
@@ -505,7 +539,7 @@ export function App() {
             ) : !keypair ? (
               <div className="flex items-center justify-center py-10 gap-2 text-xs text-neutral-400">
                 <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Generating post-quantum keypair…</span>
+                <span>Getting your tag ready…</span>
               </div>
             ) : (
               <>
@@ -564,7 +598,6 @@ export function App() {
           </a>{" "}
           &amp; the open web
         </span>
-        <span className="font-mono-code text-[11px]">ML-DSA-65 + Ed25519</span>
       </footer>
     </div>
   );
