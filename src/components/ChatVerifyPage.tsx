@@ -430,8 +430,15 @@ export function ChatVerifyPage({
       ? initialPlatformParam
       : "twitter";
 
-  const [tab, setTab] = useState<"verify" | "prove">(() =>
-    getVerifyTab(initialSearch),
+  // No form until the person picks a side, unless a link already picked
+  // for them (?intent= from /auth, platform/handle, or a ?c= check restore).
+  const [tab, setTab] = useState<"choose" | "verify" | "prove">(() =>
+    initialSearch.has("intent") ||
+    initialSearch.has("platform") ||
+    initialSearch.has("handle") ||
+    initialSearch.has("c")
+      ? getVerifyTab(initialSearch)
+      : "choose",
   );
   const [platform, setPlatform] = useState<Platform>(initialPlatformValid);
   const [handle, setHandle] = useState(initialSearch.get("handle") ?? "");
@@ -1055,15 +1062,19 @@ export function ChatVerifyPage({
                 WhatsApp · Telegram · DMs · Any chat
               </p>
               <h1 className="text-3xl font-semibold tracking-tight leading-[1.12] text-[#0a0a0a] dark:text-white">
-                {tab === "verify"
-                  ? "Verify who you're talking to."
-                  : "Prove it's really you."}
+                {tab === "choose"
+                  ? "What do you want to do?"
+                  : tab === "verify"
+                    ? "Verify who you're talking to."
+                    : "Prove it's really you."}
               </h1>
-              <p className="text-sm text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                {tab === "verify"
-                  ? "Choose their network and handle below, then send them a one-time link. Only the real owner of that profile can confirm it."
-                  : "Choose which of your profiles to prove below, then send the signed link in WhatsApp or any chat."}
-              </p>
+              {tab !== "choose" && (
+                <p className="text-sm text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                  {tab === "verify"
+                    ? "Choose their network and handle below, then send them a one-time link. Only the real owner of that profile can confirm it."
+                    : "Choose which of your profiles to prove below, then send the signed link in WhatsApp or any chat."}
+                </p>
+              )}
             </div>
 
             {/* First: whose proof is this? */}
@@ -1086,9 +1097,8 @@ export function ChatVerifyPage({
                     <UserCheck className="w-4 h-4 shrink-0" />
                     I want proof of a profile
                   </span>
-                  <span className="block text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                    Checking someone else? Next, choose their network and
-                    handle.
+                  <span className="block text-xs text-neutral-500 dark:text-neutral-400">
+                    Check someone else
                   </span>
                 </button>
                 <button
@@ -1105,9 +1115,8 @@ export function ChatVerifyPage({
                     <Send className="w-4 h-4 shrink-0" />
                     I want to provide proof of my profile
                   </span>
-                  <span className="block text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                    It&apos;s really you, sending proof in chat. Next, choose
-                    which of your profiles it proves.
+                  <span className="block text-xs text-neutral-500 dark:text-neutral-400">
+                    Send a proof link in chat
                   </span>
                 </button>
               </div>
@@ -1304,7 +1313,7 @@ export function ChatVerifyPage({
                   </form>
                 </section>
               )
-            ) : (
+            ) : tab === "prove" ? (
               /* Tab 2: "Prove it's me" — Owner sends a signed proof link */
               <section className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-5 space-y-4">
                 {!keypair ? (
@@ -1469,7 +1478,7 @@ export function ChatVerifyPage({
                   </form>
                 )}
               </section>
-            )}
+            ) : null}
           </div>
         )}
       </main>
