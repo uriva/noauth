@@ -74,6 +74,7 @@ export function App() {
     typeof window !== "undefined" ? window.location.pathname : "/",
   );
   const [openInfo, setOpenInfo] = useState<"how" | "use-cases" | null>(null);
+  const [setupOpen, setSetupOpen] = useState(false);
   const [keypair, setKeypair] = useState<StoredPQKeypair | null>(null);
   const [keyError, setKeyError] = useState<string | null>(null);
   const [unified, setUnified] = useState<UnifiedIdentity | null>(null);
@@ -621,32 +622,51 @@ export function App() {
         <ChatCheckCard />
 
         {/* Setup */}
-        {true && (
-          <section
-            id="setup"
-            className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-5 space-y-4 animate-fade-in"
+        <section
+          id="setup"
+          className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] animate-fade-in"
+        >
+          <button
+            type="button"
+            onClick={() => setSetupOpen((v) => !v)}
+            aria-expanded={setupOpen}
+            className="w-full flex items-center justify-between gap-3 p-5 text-left cursor-pointer group"
           >
-            <div className="space-y-1">
+            <div className="space-y-1 min-w-0">
               <h2 className="text-sm font-semibold text-neutral-900 dark:text-white">
                 Set up your identity
               </h2>
               <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                Link your profiles, then back them up with your
-                Authenticator app.
+                Link your profiles, then back them up with your Authenticator
+                app.
               </p>
             </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {!setupOpen && unified && unified.profiles.length > 0 && (
+                <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                  {unified.profiles.length} linked
+                </span>
+              )}
+              <ChevronDown
+                className={`w-4 h-4 text-neutral-400 group-hover:text-black dark:group-hover:text-white transition-transform ${
+                  setupOpen ? "rotate-180" : ""
+                }`}
+              />
+            </div>
+          </button>
 
-            {keyError ? (
-              <div className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 p-3 text-xs text-rose-700 dark:text-rose-300">
-                {keyError}
-              </div>
-            ) : !keypair ? (
-              <div className="flex items-center justify-center py-10 gap-2 text-xs text-neutral-400">
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Getting your tag ready…</span>
-              </div>
-            ) : (
-              <>
+          {setupOpen && (
+            <div className="px-5 pb-5 space-y-4 animate-fade-in">
+              {keyError ? (
+                <div className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 p-3 text-xs text-rose-700 dark:text-rose-300">
+                  {keyError}
+                </div>
+              ) : !keypair ? (
+                <div className="flex items-center justify-center py-10 gap-2 text-xs text-neutral-400">
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Getting your tag ready…</span>
+                </div>
+              ) : (
                 <VerifyFlow
                   keypair={keypair}
                   unified={unified}
@@ -661,10 +681,10 @@ export function App() {
                     void loadUnifiedForKey(pk);
                   }}
                 />
-              </>
-            )}
-          </section>
-        )}
+              )}
+            </div>
+          )}
+        </section>
 
           </>
         )}
