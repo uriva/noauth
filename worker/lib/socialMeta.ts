@@ -74,7 +74,7 @@ export const buildAuthPageMeta = (
       "Passwordless, post-quantum sign-in powered by your social profile. No passwords or OAuth apps required.",
     url: `${base}/auth`,
     image: `${base}/og-image.png`,
-    imageAlt: "NoAuth — Put a public key in your bio. Sign in everywhere.",
+    imageAlt: "NoAuth — Prove social profile ownership",
     robots: "noindex, nofollow",
   };
 };
@@ -87,7 +87,7 @@ export const buildDocsPageMeta = (origin: string): SocialMeta => {
       "Add proof-of-profile sign-in to your app: redirect or popup flow, lookup and verify API endpoints, free API keys, and self-hosting.",
     url: `${base}/docs`,
     image: `${base}/og-image.png`,
-    imageAlt: "NoAuth — Put a tag in your bio. Prove it's you everywhere.",
+    imageAlt: "NoAuth — Prove social profile ownership",
   };
 };
 

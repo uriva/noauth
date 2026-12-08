@@ -127,8 +127,7 @@ export function App() {
         ? `Sign in to ${appName} — NoAuth`
         : "Sign in with NoAuth";
     } else if (!/^\/v\/[A-Za-z0-9_-]{6,32}\/?$/.test(pathname)) {
-      document.title =
-        "NoAuth — Put a tag in your bio. Prove it's you everywhere.";
+      document.title = "NoAuth — Prove social profile ownership";
     }
   }, [pathname]);
 
@@ -448,7 +447,7 @@ export function App() {
         {/* Crisp Hero */}
         <section className="space-y-4">
           <h1 className="text-4xl sm:text-5xl font-semibold tracking-tight leading-[1.08] text-[#0a0a0a] dark:text-white">
-            Put a tag in your bio. Prove it&apos;s you everywhere.
+            Prove social profile ownership
           </h1>
           <p className="text-base text-neutral-500 dark:text-neutral-400 leading-relaxed max-w-lg">
             Add one short tag to your Instagram, X, Facebook, or LinkedIn bio.
