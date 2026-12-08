@@ -192,6 +192,9 @@ export function App() {
           void loadUnifiedForKey(pk);
         }}
         onNavigateHome={() => navigate("/")}
+        onNavigateVerify={(query) =>
+          navigate(query ? `/verify?${query}` : "/verify")
+        }
       />
     );
   }

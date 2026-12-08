@@ -25,6 +25,7 @@ import {
   signMessageWithKeypair,
   type StoredPQKeypair,
 } from "../lib/clientCrypto";
+import { getVerifyTab } from "../lib/intent";
 import { AuthenticatorUnlockForm } from "./AuthenticatorPanel";
 import {
   ALL_PLATFORMS,
@@ -459,7 +460,9 @@ export function ChatVerifyPage({
       ? initialPlatformParam
       : "twitter";
 
-  const [tab, setTab] = useState<"verify" | "prove">("verify");
+  const [tab, setTab] = useState<"verify" | "prove">(() =>
+    getVerifyTab(initialSearch),
+  );
   const [platform, setPlatform] = useState<Platform>(initialPlatformValid);
   const [handle, setHandle] = useState(initialSearch.get("handle") ?? "");
   const [anyProfile, setAnyProfile] = useState(false);
@@ -1088,37 +1091,56 @@ export function ChatVerifyPage({
               </h1>
               <p className="text-sm text-neutral-500 dark:text-neutral-400 leading-relaxed">
                 {tab === "verify"
-                  ? "Someone claiming to be a journalist, friend, or public figure? Send a one-time link to make sure they actually own that profile."
-                  : "Send a verified link in WhatsApp or any chat so the other person knows it's actually you."}
+                  ? "Choose their network and handle below, then send them a one-time link. Only the real owner of that profile can confirm it."
+                  : "Choose which of your profiles to prove below, then send the signed link in WhatsApp or any chat."}
               </p>
             </div>
 
-            {/* Mode Switcher */}
-            <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-neutral-100 dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800">
-              <button
-                type="button"
-                onClick={() => setTab("verify")}
-                className={`inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl text-xs font-medium transition-all cursor-pointer ${
-                  tab === "verify"
-                    ? "bg-white dark:bg-[#1a1a1a] text-black dark:text-white shadow-xs"
-                    : "text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200"
-                }`}
-              >
-                <UserCheck className="w-3.5 h-3.5" />
-                <span>Verify someone</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab("prove")}
-                className={`inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl text-xs font-medium transition-all cursor-pointer ${
-                  tab === "prove"
-                    ? "bg-white dark:bg-[#1a1a1a] text-black dark:text-white shadow-xs"
-                    : "text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200"
-                }`}
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span>Prove it&apos;s me</span>
-              </button>
+            {/* First: whose proof is this? */}
+            <div className="space-y-2">
+              <p className="text-[11px] uppercase tracking-wider font-medium text-neutral-400 dark:text-neutral-500">
+                First: whose proof is this?
+              </p>
+              <div className="grid grid-cols-1 gap-2">
+                <button
+                  type="button"
+                  aria-pressed={tab === "verify"}
+                  onClick={() => setTab("verify")}
+                  className={`text-left rounded-2xl border p-3.5 space-y-1 transition-colors cursor-pointer ${
+                    tab === "verify"
+                      ? "border-black dark:border-white bg-neutral-50 dark:bg-[#1a1a1a]"
+                      : "border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] hover:border-black dark:hover:border-white"
+                  }`}
+                >
+                  <span className="flex items-center gap-2 text-sm font-semibold text-neutral-900 dark:text-white">
+                    <UserCheck className="w-4 h-4 shrink-0" />
+                    I want proof of a profile
+                  </span>
+                  <span className="block text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                    Checking someone else? Next, choose their network and
+                    handle.
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={tab === "prove"}
+                  onClick={() => setTab("prove")}
+                  className={`text-left rounded-2xl border p-3.5 space-y-1 transition-colors cursor-pointer ${
+                    tab === "prove"
+                      ? "border-black dark:border-white bg-neutral-50 dark:bg-[#1a1a1a]"
+                      : "border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] hover:border-black dark:hover:border-white"
+                  }`}
+                >
+                  <span className="flex items-center gap-2 text-sm font-semibold text-neutral-900 dark:text-white">
+                    <Send className="w-4 h-4 shrink-0" />
+                    I want to provide proof of my profile
+                  </span>
+                  <span className="block text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                    It&apos;s really you, sending proof in chat. Next, choose
+                    which of your profiles it proves.
+                  </span>
+                </button>
+              </div>
             </div>
 
             {tab === "verify" ? (
@@ -1371,7 +1393,7 @@ export function ChatVerifyPage({
                             : "text-neutral-500 hover:text-black dark:hover:text-white"
                         }`}
                       >
-                        Verify a profile
+                        Link a profile
                       </button>
                       <button
                         type="button"

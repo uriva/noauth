@@ -6,14 +6,17 @@ import {
   Loader2,
   Moon,
   Plus,
+  Send,
   ShieldCheck,
   Smartphone,
   Sun,
+  UserCheck,
 } from "lucide-react";
 import {
   signMessageWithKeypair,
   type StoredPQKeypair,
 } from "../lib/clientCrypto";
+import { getAuthEntryIntent } from "../lib/intent";
 import { AuthenticatorUnlockForm } from "./AuthenticatorPanel";
 import { PlatformIcon, type UnifiedIdentity } from "./PlatformUI";
 import { VerifyFlow } from "./VerifyFlow";
@@ -46,6 +49,7 @@ export function AuthPage({
   onUnifiedChange,
   onRefreshUnified,
   onNavigateHome,
+  onNavigateVerify,
 }: {
   theme: Theme;
   onToggleTheme: () => void;
@@ -55,12 +59,15 @@ export function AuthPage({
   onUnifiedChange: (next: UnifiedIdentity) => void;
   onRefreshUnified: (publicKey: string) => void;
   onNavigateHome: () => void;
+  onNavigateVerify?: (query: string) => void;
 }) {
   const params =
     typeof window !== "undefined"
       ? new URLSearchParams(window.location.search)
       : new URLSearchParams();
 
+  const hasAppRequest = getAuthEntryIntent(params) === "prove";
+  const hasExplicitApp = Boolean(params.get("app")?.trim());
   const appName = params.get("app")?.trim() || "An application";
   const challenge =
     params.get("challenge")?.trim() ||
@@ -83,10 +90,24 @@ export function AuthPage({
   );
   const [showAddMore, setShowAddMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Bare /auth visits first pick a side (prove mine vs send proof vs check
+  // someone). App-redirected visits already know: they are here to prove.
+  const [intent, setIntent] = useState<"choose" | "prove">(
+    hasAppRequest ? "prove" : "choose",
+  );
+  const [selectedProfileIdx, setSelectedProfileIdx] = useState(0);
 
   const profiles = unified?.profiles ?? [];
   const hasVerifiedProfile = profiles.length > 0;
-  const primaryProfile = profiles[0] ?? null;
+  const selectedProfile = profiles[selectedProfileIdx] ?? profiles[0] ?? null;
+
+  const navigateVerify = (query: string) => {
+    if (onNavigateVerify) {
+      onNavigateVerify(query);
+    } else {
+      window.location.href = `/verify?${query}`;
+    }
+  };
 
   const handleApprove = async () => {
     if (!keypair) return;
@@ -102,8 +123,8 @@ export function AuthPage({
         postQuantum: true,
         signature,
         challenge,
-        platform: primaryProfile?.platform ?? null,
-        handle: primaryProfile?.handle ?? null,
+        platform: selectedProfile?.platform ?? null,
+        handle: selectedProfile?.handle ?? null,
         linkedProfiles: profiles.map((p) => ({
           platform: p.platform,
           handle: p.handle,
@@ -124,9 +145,9 @@ export function AuthPage({
         dest.searchParams.set("publicKey", keypair.publicKey);
         dest.searchParams.set("signature", signature);
         dest.searchParams.set("challenge", challenge);
-        if (primaryProfile) {
-          dest.searchParams.set("platform", primaryProfile.platform);
-          dest.searchParams.set("handle", primaryProfile.handle);
+        if (selectedProfile) {
+          dest.searchParams.set("platform", selectedProfile.platform);
+          dest.searchParams.set("handle", selectedProfile.handle);
         }
         window.location.href = dest.toString();
         return;
@@ -137,8 +158,8 @@ export function AuthPage({
         algorithm: keypair.algorithm,
         signature: `${signature.slice(0, 64)}… (${signature.length} chars)`,
         challenge,
-        platform: primaryProfile?.platform,
-        handle: primaryProfile?.handle,
+        platform: selectedProfile?.platform,
+        handle: selectedProfile?.handle,
       });
     } catch (err) {
       setError(
@@ -187,7 +208,70 @@ export function AuthPage({
       </header>
 
       <main className="w-full max-w-md mx-auto px-5 py-8 flex-1 flex flex-col justify-center">
-        {!keypair ? (
+        {intent === "choose" ? (
+          <div className="space-y-5 animate-fade-in">
+            <div className="space-y-1.5">
+              <p className="text-xs font-medium uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
+                Start here
+              </p>
+              <h1 className="text-2xl font-semibold tracking-tight text-[#0a0a0a] dark:text-white">
+                What do you want to do?
+              </h1>
+              <p className="text-sm text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                First pick a side: provide proof of your own profile, or get
+                proof of someone else's. Next you will choose the network
+                and profile.
+              </p>
+            </div>
+
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={() => setIntent("prove")}
+                className="w-full text-left rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-4 space-y-1 hover:border-black dark:hover:border-white transition-colors cursor-pointer"
+              >
+                <span className="flex items-center gap-2 text-sm font-semibold text-neutral-900 dark:text-white">
+                  <ShieldCheck className="w-4 h-4 shrink-0" />
+                  Provide proof of my profile
+                </span>
+                <span className="block text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                  An app wants to verify you. Sign in with it: next, choose
+                  which of your profiles to prove.
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => navigateVerify("intent=send-proof")}
+                className="w-full text-left rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-4 space-y-1 hover:border-black dark:hover:border-white transition-colors cursor-pointer"
+              >
+                <span className="flex items-center gap-2 text-sm font-semibold text-neutral-900 dark:text-white">
+                  <Send className="w-4 h-4 shrink-0" />
+                  Send proof to someone
+                </span>
+                <span className="block text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                  Send a signed proof link in WhatsApp or any chat. Next,
+                  choose which of your profiles it proves.
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => navigateVerify("intent=check-someone")}
+                className="w-full text-left rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-4 space-y-1 hover:border-black dark:hover:border-white transition-colors cursor-pointer"
+              >
+                <span className="flex items-center gap-2 text-sm font-semibold text-neutral-900 dark:text-white">
+                  <UserCheck className="w-4 h-4 shrink-0" />
+                  I want proof of a profile
+                </span>
+                <span className="block text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                  Checking someone else? Next, choose their network and
+                  handle, then send them a one-time link to confirm it.
+                </span>
+              </button>
+            </div>
+          </div>
+        ) : !keypair ? (
           <div className="flex flex-col items-center justify-center py-16 gap-3 text-neutral-400">
             <Loader2 className="w-5 h-5 animate-spin" />
             <span className="text-xs">Loading post-quantum key…</span>
@@ -214,15 +298,32 @@ export function AuthPage({
           <div className="space-y-5">
             <div className="space-y-1.5">
               <p className="text-xs font-medium uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
-                Post-quantum sign-in
+                {hasAppRequest ? "Post-quantum sign-in" : "Step 2 · Choose a profile"}
               </p>
               <h1 className="text-2xl font-semibold tracking-tight text-[#0a0a0a] dark:text-white">
-                {appName} wants to verify your identity
+                {hasExplicitApp
+                  ? `${appName} wants to verify your identity`
+                  : "Prove who you are"}
               </h1>
+              <p className="text-sm text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                {hasExplicitApp
+                  ? "Choose which profile to prove, then sign."
+                  : "Choose which of your profiles to prove, then sign the challenge below."}
+              </p>
               {redirectUrl && (
                 <p className="text-xs font-mono-code text-neutral-500 dark:text-neutral-400">
                   → {redirectUrl.host}
                 </p>
+              )}
+              {!hasAppRequest && (
+                <button
+                  type="button"
+                  onClick={() => setIntent("choose")}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-neutral-500 hover:text-black dark:hover:text-white cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>What do you want to do?</span>
+                </button>
               )}
             </div>
 
@@ -230,22 +331,35 @@ export function AuthPage({
               <section className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-5 space-y-4">
                 <div className="space-y-2">
                   <div className="text-[11px] uppercase tracking-wider font-medium text-neutral-400 dark:text-neutral-500">
-                    Verified profiles on this key
+                    Profile to prove
                   </div>
-                  <div className="flex flex-wrap gap-2">
-                    {profiles.map((p) => (
-                      <span
-                        key={`${p.platform}-${p.handle}`}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-neutral-100 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 text-xs font-medium"
-                      >
-                        <PlatformIcon
-                          platform={p.platform}
-                          className="w-3.5 h-3.5"
-                        />
-                        <span>{p.display}</span>
-                        <BadgeCheck className="w-3.5 h-3.5 text-sky-500" />
-                      </span>
-                    ))}
+                  <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Profile to prove">
+                    {profiles.map((p, idx) => {
+                      const selected = p === selectedProfile;
+                      return (
+                        <button
+                          key={`${p.platform}-${p.handle}`}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          onClick={() => setSelectedProfileIdx(idx)}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-medium transition-colors cursor-pointer ${
+                            selected
+                              ? "border-black dark:border-white bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                              : "border-neutral-200 dark:border-neutral-800 bg-neutral-100 dark:bg-neutral-900 hover:border-black dark:hover:border-white"
+                          }`}
+                        >
+                          <PlatformIcon
+                            platform={p.platform}
+                            className="w-3.5 h-3.5"
+                          />
+                          <span>{p.display}</span>
+                          <BadgeCheck
+                            className={`w-3.5 h-3.5 ${selected ? "" : "text-sky-500"}`}
+                          />
+                        </button>
+                      );
+                    })}
                     <button
                       type="button"
                       onClick={() => {
@@ -277,11 +391,21 @@ export function AuthPage({
                   ) : (
                     <ShieldCheck className="w-4 h-4" />
                   )}
-                  <span>Sign &amp; continue to {appName}</span>
+                  <span>
+                    {selectedProfile
+                      ? hasExplicitApp
+                        ? `Prove ${selectedProfile.display} to ${appName}`
+                        : `Sign & prove ${selectedProfile.display}`
+                      : `Sign & continue to ${appName}`}
+                  </span>
                 </button>
               </section>
             ) : (
               <section className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-5 space-y-4">
+                <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                  Choose a network in the form below, then link the profile
+                  you want to prove.
+                </p>
                 <div className="flex items-center justify-between gap-2">
                   <div className="inline-flex p-0.5 rounded-full bg-neutral-100 dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800">
                     <button
@@ -293,7 +417,7 @@ export function AuthPage({
                           : "text-neutral-500 hover:text-black dark:hover:text-white"
                       }`}
                     >
-                      New device / bio
+                      Link a profile
                     </button>
                     <button
                       type="button"
