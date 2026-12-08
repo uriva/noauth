@@ -11,21 +11,17 @@ import {
   Copy,
   Link2,
   Loader2,
-  MessageCircle,
   Moon,
   RefreshCw,
-  Send,
   Share2,
   ShieldCheck,
   Smartphone,
   Sun,
-  UserCheck,
 } from "lucide-react";
 import {
   signMessageWithKeypair,
   type StoredPQKeypair,
 } from "../lib/clientCrypto";
-import { getVerifyTab } from "../lib/intent";
 import { AuthenticatorUnlockForm } from "./AuthenticatorPanel";
 import {
   ALL_PLATFORMS,
@@ -98,23 +94,6 @@ const formatTimeLeft = (expiresAt: number, now: number): string => {
   const secs = diffSec % 60;
   if (mins >= 1) return `${mins}m left`;
   return `${secs}s left`;
-};
-
-const buildProofChallenge = (params: {
-  platform: Platform;
-  handle: string;
-  context: string | null;
-  timestamp: number;
-}): string => {
-  const lines = [
-    "NoAuth identity proof",
-    `profile: ${params.platform}:${params.handle}`,
-  ];
-  if (params.context) {
-    lines.push(`note: ${params.context}`);
-  }
-  lines.push(`timestamp: ${params.timestamp}`);
-  return lines.join("\n");
 };
 
 function WhatsAppIcon({ className = "w-4 h-4" }: { className?: string }) {
@@ -266,7 +245,7 @@ function VerifiedResultCard({
             {justConfirmed
               ? "The person you're chatting with sees a green check on their screen now."
               : check.mode === "proof"
-                ? "The sender proved they control this social profile."
+                ? "The owner of this profile signed this link, though proof links can be forwarded. Send a fresh check to be sure."
                 : "The person you're chatting with proved they control this social profile."}
           </p>
         </div>
@@ -430,16 +409,6 @@ export function ChatVerifyPage({
       ? initialPlatformParam
       : "twitter";
 
-  // No form until the person picks a side, unless a link already picked
-  // for them (?intent= from /auth, platform/handle, or a ?c= check restore).
-  const [tab, setTab] = useState<"choose" | "verify" | "prove">(() =>
-    initialSearch.has("intent") ||
-    initialSearch.has("platform") ||
-    initialSearch.has("handle") ||
-    initialSearch.has("c")
-      ? getVerifyTab(initialSearch)
-      : "choose",
-  );
   const [platform, setPlatform] = useState<Platform>(initialPlatformValid);
   const [handle, setHandle] = useState(initialSearch.get("handle") ?? "");
   const [anyProfile, setAnyProfile] = useState(false);
@@ -465,17 +434,6 @@ export function ChatVerifyPage({
     "setup",
   );
   const onboardDefaultAppliedRef = useRef<string | null>(null);
-
-  // Self-proof state (on /verify "Prove it's me" tab)
-  const [proofProfileIdx, setProofProfileIdx] = useState(0);
-  const [proofNote, setProofNote] = useState("");
-  const [proofBusy, setProofBusy] = useState(false);
-  const [proofError, setProofError] = useState<string | null>(null);
-  const [createdProof, setCreatedProof] =
-    useState<PublicChatVerification | null>(null);
-  const [proveSetupMode, setProveSetupMode] = useState<
-    "setup" | "authenticator"
-  >("setup");
 
   const fetchCheck = useCallback(async (id: string, quiet = false) => {
     if (!quiet) {
@@ -675,59 +633,6 @@ export function ChatVerifyPage({
     }
   };
 
-  const handleCreateProof = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!keypair) return;
-    const profiles = unified?.profiles ?? [];
-    const chosen = profiles[proofProfileIdx] ?? profiles[0];
-    if (!chosen) return;
-
-    setProofError(null);
-    setProofBusy(true);
-    try {
-      const timestamp = Date.now();
-      const cleanedNote =
-        proofNote.replace(/\s+/g, " ").trim().slice(0, 120) || null;
-      const challenge = buildProofChallenge({
-        platform: chosen.platform,
-        handle: chosen.handle,
-        context: cleanedNote,
-        timestamp,
-      });
-      const signature = await signMessageWithKeypair(keypair, challenge);
-
-      const res = await fetch("/api/web/checks/proof", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          publicKey: keypair.publicKey,
-          fullPublicKey: keypair.fullPublicKey,
-          platform: chosen.platform,
-          handle: chosen.handle,
-          context: cleanedNote ?? undefined,
-          timestamp,
-          signature,
-        }),
-      });
-      const data = (await res.json()) as {
-        ok?: boolean;
-        check?: PublicChatVerification;
-        error?: string;
-      };
-      if (!res.ok || !data.ok || !data.check) {
-        setProofError(data.error || "Could not create proof link.");
-        return;
-      }
-      setCreatedProof(data.check);
-    } catch (err) {
-      setProofError(
-        err instanceof Error ? err.message : "Could not sign proof.",
-      );
-    } finally {
-      setProofBusy(false);
-    }
-  };
-
   const themeLabel =
     theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
 
@@ -752,10 +657,6 @@ export function ChatVerifyPage({
     ? activeCheck.expectedDisplay
       ? `Hey, can you tap this link to confirm you own ${activeCheck.expectedDisplay}? ${activeCheck.shareUrl}`
       : `Hey, can you tap this link to verify your social profile? ${activeCheck.shareUrl}`
-    : "";
-
-  const proofShareMessage = createdProof
-    ? `Here's proof it's really me (${createdProof.verifiedDisplay}): ${createdProof.shareUrl}`
     : "";
 
   return (
@@ -1054,69 +955,20 @@ export function ChatVerifyPage({
           )
         ) : (
           /* =================================================================
-             ROUTE A: /verify — Create a check OR send a "Prove it's me" link
+             ROUTE A: /verify — Create a one-time verification check link
              ================================================================= */
           <div className="space-y-6 animate-fade-in">
             <div className="space-y-2">
               <h1 className="text-3xl font-semibold tracking-tight leading-[1.12] text-[#0a0a0a] dark:text-white">
-                {tab === "choose"
-                  ? "What do you want to do?"
-                  : tab === "verify"
-                    ? "Verify who you're talking to."
-                    : "Prove it's really you."}
+                Verify who you&apos;re talking to.
               </h1>
-              {tab !== "choose" && (
-                <p className="text-sm text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                  {tab === "verify"
-                    ? "Choose their network and handle below, then send them a one-time link. Only the real owner of that profile can confirm it."
-                    : "Choose which of your profiles to prove below, then send the signed link in WhatsApp or any chat."}
-                </p>
-              )}
+              <p className="text-sm text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                Choose their network and handle below, then send them a one-time
+                link. Only the real owner of that profile can confirm it.
+              </p>
             </div>
 
-            <div className="space-y-2">
-              <div className="grid grid-cols-1 gap-2">
-                <button
-                  type="button"
-                  aria-pressed={tab === "verify"}
-                  onClick={() => setTab("verify")}
-                  className={`text-left rounded-2xl border p-3.5 space-y-1 transition-colors cursor-pointer ${
-                    tab === "verify"
-                      ? "border-black dark:border-white bg-neutral-50 dark:bg-[#1a1a1a]"
-                      : "border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] hover:border-black dark:hover:border-white"
-                  }`}
-                >
-                  <span className="flex items-center gap-2 text-sm font-semibold text-neutral-900 dark:text-white">
-                    <UserCheck className="w-4 h-4 shrink-0" />
-                    I want proof of a profile
-                  </span>
-                  <span className="block text-xs text-neutral-500 dark:text-neutral-400">
-                    Check someone else
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={tab === "prove"}
-                  onClick={() => setTab("prove")}
-                  className={`text-left rounded-2xl border p-3.5 space-y-1 transition-colors cursor-pointer ${
-                    tab === "prove"
-                      ? "border-black dark:border-white bg-neutral-50 dark:bg-[#1a1a1a]"
-                      : "border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] hover:border-black dark:hover:border-white"
-                  }`}
-                >
-                  <span className="flex items-center gap-2 text-sm font-semibold text-neutral-900 dark:text-white">
-                    <Send className="w-4 h-4 shrink-0" />
-                    I want to provide proof of my profile
-                  </span>
-                  <span className="block text-xs text-neutral-500 dark:text-neutral-400">
-                    Send a proof link in chat
-                  </span>
-                </button>
-              </div>
-            </div>
-
-            {tab === "verify" ? (
-              loadingCheck ? (
+            {loadingCheck ? (
                 <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-8 flex items-center justify-center gap-2 text-xs text-neutral-400">
                   <Loader2 className="w-4 h-4 animate-spin" />
                   <span>Loading your check…</span>
@@ -1305,173 +1157,7 @@ export function ChatVerifyPage({
                     </div>
                   </form>
                 </section>
-              )
-            ) : tab === "prove" ? (
-              /* Tab 2: "Prove it's me" — Owner sends a signed proof link */
-              <section className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-5 space-y-4">
-                {!keypair ? (
-                  <div className="flex items-center justify-center py-10 gap-2 text-xs text-neutral-400">
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Loading your key…</span>
-                  </div>
-                ) : createdProof ? (
-                  <div className="space-y-4 animate-fade-in">
-                    <div className="flex items-center gap-2 text-emerald-600 dark:text-emerald-400 text-sm font-semibold">
-                      <CheckCircle2 className="w-4 h-4 shrink-0" />
-                      <span>
-                        Proof link ready for {createdProof.verifiedDisplay}
-                      </span>
-                    </div>
-                    <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                      Send this in your chat. Anyone who taps it will
-                      immediately see that you verified{" "}
-                      <strong>{createdProof.verifiedDisplay}</strong>.
-                    </p>
-                    <ShareActions
-                      shareUrl={createdProof.shareUrl}
-                      shareMessage={proofShareMessage}
-                    />
-                    <div className="pt-2 border-t border-neutral-100 dark:border-neutral-800/80 flex items-center justify-between text-xs text-neutral-400">
-                      <a
-                        href={createdProof.shareUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 hover:text-black dark:hover:text-white transition-colors"
-                      >
-                        <span>Preview what they see</span>
-                        <ArrowUpRight className="w-3 h-3" />
-                      </a>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCreatedProof(null);
-                          setProofNote("");
-                        }}
-                        className="hover:text-black dark:hover:text-white underline underline-offset-2 cursor-pointer"
-                      >
-                        Create another
-                      </button>
-                    </div>
-                  </div>
-                ) : profiles.length === 0 ? (
-                  <div className="space-y-4">
-                    <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-neutral-100 dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800">
-                      <button
-                        type="button"
-                        onClick={() => setProveSetupMode("setup")}
-                        className={`py-1.5 px-2 rounded-lg text-xs font-medium transition-all cursor-pointer ${
-                          proveSetupMode === "setup"
-                            ? "bg-white dark:bg-[#1a1a1a] text-black dark:text-white shadow-xs"
-                            : "text-neutral-500 hover:text-black dark:hover:text-white"
-                        }`}
-                      >
-                        Link a profile
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setProveSetupMode("authenticator")}
-                        className={`inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-xs font-medium transition-all cursor-pointer ${
-                          proveSetupMode === "authenticator"
-                            ? "bg-white dark:bg-[#1a1a1a] text-black dark:text-white shadow-xs"
-                            : "text-neutral-500 hover:text-black dark:hover:text-white"
-                        }`}
-                      >
-                        <Smartphone className="w-3 h-3" />
-                        <span>Authenticator</span>
-                      </button>
-                    </div>
-
-                    {proveSetupMode === "authenticator" ? (
-                      <AuthenticatorUnlockForm
-                        onUnlocked={({
-                          keypair: unlockedKp,
-                          unified: unlockedUnified,
-                        }) => {
-                          onKeypairChange(unlockedKp);
-                          onUnifiedChange(unlockedUnified);
-                        }}
-                      />
-                    ) : (
-                      <VerifyFlow
-                        keypair={keypair}
-                        unified={unified}
-                        onKeypairChange={onKeypairChange}
-                        onUnifiedChange={onUnifiedChange}
-                        onRefreshUnified={onRefreshUnified}
-                        compact
-                      />
-                    )}
-                  </div>
-                ) : (
-                  <form onSubmit={handleCreateProof} className="space-y-4">
-                    <div className="space-y-2">
-                      <label className="block text-xs font-semibold text-neutral-900 dark:text-white">
-                        Profile to prove
-                      </label>
-                      <div className="flex flex-wrap gap-2">
-                        {profiles.map((p, idx) => {
-                          const selected = idx === proofProfileIdx;
-                          return (
-                            <button
-                              key={`${p.platform}-${p.handle}`}
-                              type="button"
-                              onClick={() => setProofProfileIdx(idx)}
-                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-medium transition-colors cursor-pointer ${
-                                selected
-                                  ? "border-black dark:border-white bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
-                                  : "border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300 hover:border-black dark:hover:border-white"
-                              }`}
-                            >
-                              <PlatformIcon
-                                platform={p.platform}
-                                className="w-3.5 h-3.5"
-                              />
-                              <span>{p.display}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
-                        Short note for the chat{" "}
-                        <span className="text-neutral-400 font-normal">
-                          (optional)
-                        </span>
-                      </label>
-                      <input
-                        type="text"
-                        maxLength={120}
-                        value={proofNote}
-                        onChange={(e) => setProofNote(e.target.value)}
-                        placeholder="e.g. Hey Maya, it's really me on WhatsApp"
-                        className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0d0d0d] border border-neutral-200 dark:border-neutral-800 text-sm text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-600 focus:outline-none focus:border-black dark:focus:border-white transition-colors"
-                      />
-                    </div>
-
-                    {proofError && (
-                      <p className="text-xs text-rose-600 dark:text-rose-400">
-                        {proofError}
-                      </p>
-                    )}
-
-                    <button
-                      type="submit"
-                      disabled={proofBusy}
-                      className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-full bg-black text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200 text-sm font-medium transition-colors disabled:opacity-60 cursor-pointer"
-                    >
-                      {proofBusy ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <MessageCircle className="w-4 h-4" />
-                      )}
-                      <span>Create proof link for chat</span>
-                    </button>
-                  </form>
-                )}
-              </section>
-            ) : null}
+              )}
           </div>
         )}
       </main>

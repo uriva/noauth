@@ -10,7 +10,6 @@ import {
   MessageCircle,
   Moon,
   Plus,
-  Send,
   ShieldCheck,
   Smartphone,
   Sun,
@@ -381,8 +380,8 @@ export function App() {
                     },
                     {
                       step: "03",
-                      title: "Sign in or send proof",
-                      body: "Apps check you in one step, or send a proof link in WhatsApp and DMs.",
+                      title: "Sign in or confirm in chat",
+                      body: "Apps check you in one step, or confirm a one-time check link someone sends you in chat.",
                     },
                   ].map((item) => (
                     <div
@@ -576,7 +575,7 @@ function AuthSection({
   onUnifiedChange: (next: UnifiedIdentity) => void;
   onRefreshUnified: (publicKey: string) => void;
   onNavigateHome: () => void;
-  onNavigateVerify?: (query: string) => void;
+  onNavigateVerify?: (query?: string) => void;
 }) {
   const params =
     typeof window !== "undefined"
@@ -607,8 +606,8 @@ function AuthSection({
   );
   const [showAddMore, setShowAddMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Bare /auth visits first pick a side (prove mine vs send proof vs check
-  // someone). App-redirected visits already know: they are here to prove.
+  // Bare /auth visits first pick a side (prove mine vs check someone).
+  // App-redirected visits already know: they are here to prove.
   const [intent, setIntent] = useState<"choose" | "prove">(
     hasAppRequest ? "prove" : "choose",
   );
@@ -618,11 +617,11 @@ function AuthSection({
   const hasVerifiedProfile = profiles.length > 0;
   const selectedProfile = profiles[selectedProfileIdx] ?? profiles[0] ?? null;
 
-  const navigateVerify = (query: string) => {
+  const navigateVerify = (query?: string) => {
     if (onNavigateVerify) {
       onNavigateVerify(query);
     } else {
-      window.location.href = `/verify?${query}`;
+      window.location.href = query ? `/verify?${query}` : "/verify";
     }
   };
 
@@ -714,21 +713,7 @@ function AuthSection({
 
               <button
                 type="button"
-                onClick={() => navigateVerify("intent=send-proof")}
-                className="w-full text-left rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-4 space-y-1 hover:border-black dark:hover:border-white transition-colors cursor-pointer"
-              >
-                <span className="flex items-center gap-2 text-sm font-semibold text-neutral-900 dark:text-white">
-                  <Send className="w-4 h-4 shrink-0" />
-                  Send proof to someone
-                </span>
-                <span className="block text-xs text-neutral-500 dark:text-neutral-400">
-                  Proof link for WhatsApp / DMs
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => navigateVerify("intent=check-someone")}
+                onClick={() => navigateVerify()}
                 className="w-full text-left rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-4 space-y-1 hover:border-black dark:hover:border-white transition-colors cursor-pointer"
               >
                 <span className="flex items-center gap-2 text-sm font-semibold text-neutral-900 dark:text-white">
