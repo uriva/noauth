@@ -23,6 +23,7 @@ import {
   applySocialMetaToHtml,
   buildAuthPageMeta,
   buildChatCheckMeta,
+  buildDocsPageMeta,
   buildVerifyPageMeta,
   type SocialMeta,
 } from "./lib/socialMeta";
@@ -61,7 +62,7 @@ const requireDeveloperApiKey = async (
       {
         ok: false,
         error:
-          "API key required. Register your email at https://noauth.uriv.me/#developers (or POST /api/developers/register) to get an instant free API key — we only use your email to notify you if API URLs or formats change.",
+          "API key required. Register your email at https://noauth.uriv.me/docs (or POST /api/developers/register) to get an instant free API key — we only use your email to notify you if API URLs or formats change.",
       },
       401,
     );
@@ -72,7 +73,7 @@ const requireDeveloperApiKey = async (
       {
         ok: false,
         error:
-          "Invalid or revoked API key. Register a fresh key with your email at https://noauth.uriv.me/#developers.",
+          "Invalid or revoked API key. Register a fresh key with your email at https://noauth.uriv.me/docs.",
       },
       401,
     );
@@ -117,7 +118,7 @@ export const createApp = (options?: {
       version: "2.0.0",
       algorithm: "ml-dsa-65+ed25519",
       postQuantum: true,
-      docs: `${getOrigin(c)}/#developers`,
+      docs: `${getOrigin(c)}/docs`,
     }),
   );
 
@@ -754,6 +755,14 @@ export const createApp = (options?: {
       headers,
     });
   };
+
+  app.on(["GET", "HEAD"], "/docs", (c) =>
+    renderSpaWithMeta(c, buildDocsPageMeta(getOrigin(c)), "public, max-age=300"),
+  );
+
+  app.on(["GET", "HEAD"], "/docs/*", (c) =>
+    renderSpaWithMeta(c, buildDocsPageMeta(getOrigin(c)), "public, max-age=300"),
+  );
 
   app.on(["GET", "HEAD"], "/verify", (c) =>
     renderSpaWithMeta(

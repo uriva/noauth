@@ -6,6 +6,7 @@ import {
   applySocialMetaToHtml,
   buildAuthPageMeta,
   buildChatCheckMeta,
+  buildDocsPageMeta,
   buildVerifyPageMeta,
 } from "../worker/lib/socialMeta";
 import type { ChatVerificationRow, Env } from "../worker/types";
@@ -80,6 +81,7 @@ describe("Static social preview assets & index.html", () => {
     const sitemap = readFileSync(resolve(ROOT, "public/sitemap.xml"), "utf8");
     expect(sitemap).toContain("<loc>https://noauth.uriv.me/</loc>");
     expect(sitemap).toContain("<loc>https://noauth.uriv.me/verify</loc>");
+    expect(sitemap).toContain("<loc>https://noauth.uriv.me/docs</loc>");
     expect(sitemap).not.toContain("<loc>https://noauth.uriv.me/auth</loc>");
 
     const llms = readFileSync(resolve(ROOT, "public/llms.txt"), "utf8");
@@ -108,6 +110,24 @@ describe("Static social preview assets & index.html", () => {
 });
 
 describe("Dynamic route social previews", () => {
+  it("rewrites /docs HTML with developer docs meta", async () => {
+    const app = createApp();
+    const env = createMockEnv();
+
+    const res = await app.fetch(
+      new Request("https://noauth.uriv.me/docs"),
+      env,
+    );
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain("<title>Developer docs — NoAuth</title>");
+    expect(html).toContain('<meta property="og:url" content="https://noauth.uriv.me/docs" />');
+    expect(html).toContain('<link rel="canonical" href="https://noauth.uriv.me/docs" />');
+
+    const meta = buildDocsPageMeta("http://noauth.uriv.me");
+    expect(meta.url).toBe("https://noauth.uriv.me/docs");
+  });
+
   it("rewrites /verify HTML with chat verification OG tags and og-verify.png", async () => {
     const app = createApp();
     const env = createMockEnv();

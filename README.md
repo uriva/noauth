@@ -22,7 +22,7 @@ NoAuth turns your existing **Instagram, X/Twitter, Facebook, or LinkedIn** bio (
 
 ## API
 
-Get an instant free API key at [https://noauth.uriv.me/#developers](https://noauth.uriv.me/#developers) or via `POST /api/developers/register` (email only, used for API change notices):
+Get an instant free API key at [https://noauth.uriv.me/docs](https://noauth.uriv.me/docs) or via `POST /api/developers/register` (email only, used for API change notices):
 
 ```bash
 # Register for an instant API key

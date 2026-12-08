@@ -79,6 +79,18 @@ export const buildAuthPageMeta = (
   };
 };
 
+export const buildDocsPageMeta = (origin: string): SocialMeta => {
+  const base = normalizePublicOrigin(origin);
+  return {
+    title: "Developer docs — NoAuth",
+    description:
+      "Add proof-of-profile sign-in to your app: redirect or popup flow, lookup and verify API endpoints, free API keys, and self-hosting.",
+    url: `${base}/docs`,
+    image: `${base}/og-image.png`,
+    imageAlt: "NoAuth — Put a tag in your bio. Prove it's you everywhere.",
+  };
+};
+
 export const buildChatCheckMeta = (
   origin: string,
   id: string,

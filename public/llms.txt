@@ -29,7 +29,7 @@ Free forever. Getting an API key requires only an email, used solely for API cha
 
 ## Developer API
 
-Get an instant free API key (email only) at https://noauth.uriv.me/#developers or:
+Get an instant free API key (email only) at https://noauth.uriv.me/docs or:
 
 ```
 POST https://noauth.uriv.me/api/developers/register
