@@ -108,6 +108,22 @@ export function App() {
   }, [theme]);
 
   useEffect(() => {
+    if (pathname === "/verify" || pathname.startsWith("/verify/")) {
+      document.title = "Verify who you're talking to — NoAuth";
+    } else if (pathname === "/auth" || pathname.startsWith("/auth/")) {
+      const appName = new URLSearchParams(window.location.search)
+        .get("app")
+        ?.trim();
+      document.title = appName
+        ? `Sign in to ${appName} — NoAuth`
+        : "Sign in with NoAuth";
+    } else if (!/^\/v\/[A-Za-z0-9_-]{6,32}\/?$/.test(pathname)) {
+      document.title =
+        "NoAuth — Put a public key in your bio. Sign in everywhere.";
+    }
+  }, [pathname]);
+
+  useEffect(() => {
     let cancelled = false;
     loadOrCreateKeypair()
       .then((kp) => {

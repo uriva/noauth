@@ -19,6 +19,13 @@ import {
   verifyChallengeSignature,
 } from "./lib/identityService";
 import { getProxyFetcherFromEnv } from "./lib/proxyFetch";
+import {
+  applySocialMetaToHtml,
+  buildAuthPageMeta,
+  buildChatCheckMeta,
+  buildVerifyPageMeta,
+  type SocialMeta,
+} from "./lib/socialMeta";
 import { parsePlatform } from "./lib/validators";
 import type { Env } from "./types";
 
@@ -716,6 +723,86 @@ export const createApp = (options?: {
   });
 
   app.all("/api/*", (c) => c.json({ ok: false, error: "Not found" }, 404));
+
+  const renderSpaWithMeta = async (
+    c: Context<{ Bindings: Env }>,
+    meta: SocialMeta,
+    cacheControl: string,
+  ): Promise<Response> => {
+    if (!c.env.ASSETS) {
+      return c.text("NoAuth worker running", 200);
+    }
+    const indexUrl = new URL("/", c.req.url);
+    const assetRes = await c.env.ASSETS.fetch(
+      new Request(indexUrl.toString(), {
+        method: "GET",
+        headers: { accept: "text/html" },
+      }),
+    );
+    if (!assetRes.ok) {
+      return assetRes;
+    }
+    const baseHtml = await assetRes.text();
+    const html = applySocialMetaToHtml(baseHtml, meta);
+    const headers = new Headers(assetRes.headers);
+    headers.set("content-type", "text/html; charset=utf-8");
+    headers.set("cache-control", cacheControl);
+    headers.delete("content-length");
+    headers.delete("etag");
+    return new Response(c.req.method === "HEAD" ? null : html, {
+      status: 200,
+      headers,
+    });
+  };
+
+  app.on(["GET", "HEAD"], "/verify", (c) =>
+    renderSpaWithMeta(
+      c,
+      buildVerifyPageMeta(getOrigin(c)),
+      "public, max-age=300",
+    ),
+  );
+
+  app.on(["GET", "HEAD"], "/verify/*", (c) =>
+    renderSpaWithMeta(
+      c,
+      buildVerifyPageMeta(getOrigin(c)),
+      "public, max-age=300",
+    ),
+  );
+
+  const handleChatCheckPage = async (c: Context<{ Bindings: Env }>) => {
+    const id = c.req.param("id") ?? "";
+    const origin = getOrigin(c);
+    const result = await getChatVerificationById(c.env.DB, { id, origin }).catch(
+      () => null,
+    );
+    const meta = buildChatCheckMeta(
+      origin,
+      id,
+      result && result.ok ? result.check : null,
+    );
+    return renderSpaWithMeta(c, meta, "no-store");
+  };
+
+  app.on(["GET", "HEAD"], "/v/:id", handleChatCheckPage);
+  app.on(["GET", "HEAD"], "/v/:id/", handleChatCheckPage);
+
+  app.on(["GET", "HEAD"], "/auth", (c) =>
+    renderSpaWithMeta(
+      c,
+      buildAuthPageMeta(getOrigin(c), c.req.query("app")),
+      "no-store",
+    ),
+  );
+
+  app.on(["GET", "HEAD"], "/auth/*", (c) =>
+    renderSpaWithMeta(
+      c,
+      buildAuthPageMeta(getOrigin(c), c.req.query("app")),
+      "no-store",
+    ),
+  );
 
   app.get("*", async (c) => {
     if (c.env.ASSETS) {
