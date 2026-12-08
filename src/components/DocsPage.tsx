@@ -7,12 +7,10 @@ export function DocsPage({
   theme,
   onToggleTheme,
   onNavigateHome,
-  onNavigateVerify,
 }: {
   theme: Theme;
   onToggleTheme: () => void;
   onNavigateHome: () => void;
-  onNavigateVerify: () => void;
 }) {
   const themeLabel =
     theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
@@ -37,13 +35,6 @@ export function DocsPage({
         </button>
 
         <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={onNavigateVerify}
-            className="px-3 py-1.5 rounded-full bg-black text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200 text-xs font-medium transition-colors cursor-pointer"
-          >
-            Verify chat
-          </button>
           <a
             href="https://github.com/uriva/noauth"
             target="_blank"

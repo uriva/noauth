@@ -356,6 +356,256 @@ function VerifiedResultCard({
   );
 }
 
+export function ChatCheckCard() {
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [activeCheck, setActiveCheck] = useState<PublicChatVerification | null>(
+    null,
+  );
+  const [loadingCheck, setLoadingCheck] = useState<boolean>(() =>
+    typeof window !== "undefined"
+      ? Boolean(new URLSearchParams(window.location.search).get("c"))
+      : false,
+  );
+  const [now, setNow] = useState(() => Date.now());
+
+  const fetchCheck = useCallback(async (id: string, quiet = false) => {
+    if (!quiet) {
+      setLoadingCheck(true);
+      setCreateError(null);
+    }
+    try {
+      const res = await fetch(`/api/web/checks/${encodeURIComponent(id)}`);
+      const data = (await res.json()) as {
+        ok?: boolean;
+        check?: PublicChatVerification;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.check) {
+        if (!quiet) {
+          setCreateError(data.error || "Verification link not found or expired.");
+          setActiveCheck(null);
+        }
+        return;
+      }
+      setActiveCheck(data.check);
+    } catch {
+      if (!quiet) {
+        setCreateError("Network error while loading verification.");
+      }
+    } finally {
+      if (!quiet) setLoadingCheck(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const queryCheckId =
+      typeof window !== "undefined"
+        ? new URLSearchParams(window.location.search).get("c")
+        : null;
+    if (queryCheckId) {
+      void fetchCheck(queryCheckId, false);
+    }
+  }, [fetchCheck]);
+
+  useEffect(() => {
+    if (!activeCheck || activeCheck.status !== "pending") return;
+    const id = activeCheck.id;
+    const poll = () => {
+      void fetchCheck(id, true);
+    };
+    const interval = window.setInterval(poll, 2500);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") poll();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [activeCheck, fetchCheck]);
+
+  useEffect(() => {
+    if (!activeCheck) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 15000);
+    return () => window.clearInterval(timer);
+  }, [activeCheck]);
+
+  const handleCreate = async () => {
+    setCreateError(null);
+    setCreating(true);
+    try {
+      const res = await fetch("/api/web/checks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        check?: PublicChatVerification;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.check) {
+        setCreateError(data.error || "Could not create verification link.");
+        return;
+      }
+      setActiveCheck(data.check);
+      setNow(Date.now());
+      if (typeof window !== "undefined") {
+        window.history.replaceState(
+          {},
+          "",
+          `/?c=${encodeURIComponent(data.check.id)}`,
+        );
+      }
+    } catch {
+      setCreateError("Network error while creating verification link.");
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleReset = () => {
+    setActiveCheck(null);
+    setCreateError(null);
+    if (typeof window !== "undefined") {
+      window.history.replaceState({}, "", "/");
+    }
+  };
+
+  if (loadingCheck) {
+    return (
+      <section
+        id="verify-chat"
+        className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-6 flex items-center justify-center gap-2 text-xs text-neutral-400"
+      >
+        <Loader2 className="w-4 h-4 animate-spin" />
+        <span>Loading your check…</span>
+      </section>
+    );
+  }
+
+  if (activeCheck && activeCheck.status === "verified") {
+    return (
+      <div id="verify-chat">
+        <VerifiedResultCard
+          check={activeCheck}
+          now={now}
+          onStartNew={handleReset}
+        />
+      </div>
+    );
+  }
+
+  if (activeCheck && activeCheck.status === "pending") {
+    const shareMessage = activeCheck.expectedDisplay
+      ? `Hey, can you tap this link to confirm you own ${activeCheck.expectedDisplay}? ${activeCheck.shareUrl}`
+      : `Hey, can you tap this link to verify your social profile? ${activeCheck.shareUrl}`;
+
+    return (
+      <section
+        id="verify-chat"
+        className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-5 space-y-4 animate-fade-in"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-2 text-xs font-medium text-amber-700 dark:text-amber-300">
+            <span className="relative flex h-2 w-2">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75" />
+              <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500" />
+            </span>
+            <span>
+              Waiting for{" "}
+              {activeCheck.expectedDisplay
+                ? activeCheck.expectedDisplay
+                : "them"}{" "}
+              to confirm…
+            </span>
+          </span>
+          <span className="text-[11px] font-mono-code text-neutral-400 dark:text-neutral-500 shrink-0">
+            {formatTimeLeft(activeCheck.expiresAt, now)}
+          </span>
+        </div>
+
+        <div className="space-y-1">
+          <div className="text-xs font-semibold text-neutral-900 dark:text-white">
+            Send this link in your chat
+          </div>
+          <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+            They&apos;ll confirm a social profile they own. This screen updates
+            automatically the moment they confirm.
+          </p>
+        </div>
+
+        <ShareActions
+          shareUrl={activeCheck.shareUrl}
+          shareMessage={shareMessage}
+        />
+
+        <div className="pt-2 border-t border-neutral-100 dark:border-neutral-800/80 flex items-center justify-between text-xs text-neutral-400 dark:text-neutral-500">
+          <button
+            type="button"
+            onClick={() => void fetchCheck(activeCheck.id, true)}
+            className="inline-flex items-center gap-1 hover:text-black dark:hover:text-white transition-colors cursor-pointer"
+          >
+            <RefreshCw className="w-3 h-3" />
+            <span>Check now</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleReset}
+            className="hover:text-black dark:hover:text-white underline underline-offset-2 transition-colors cursor-pointer"
+          >
+            Start a new check
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section
+      id="verify-chat"
+      className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-5 space-y-4 animate-fade-in"
+    >
+      <div className="space-y-1">
+        <h2 className="text-sm font-semibold text-neutral-900 dark:text-white">
+          Verify someone in chat
+        </h2>
+        <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+          Send a one-time link. They confirm a social profile they own, and you
+          see the verified result right here.
+        </p>
+      </div>
+
+      {activeCheck?.status === "expired" && (
+        <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+          Your previous check link expired. Create a fresh one below.
+        </div>
+      )}
+
+      {createError && (
+        <p className="text-xs text-rose-600 dark:text-rose-400 leading-relaxed">
+          {createError}
+        </p>
+      )}
+
+      <button
+        type="button"
+        onClick={() => void handleCreate()}
+        disabled={creating}
+        className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-full bg-black text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200 text-sm font-medium transition-colors disabled:opacity-60 cursor-pointer"
+      >
+        {creating ? (
+          <Loader2 className="w-4 h-4 animate-spin" />
+        ) : (
+          <Link2 className="w-4 h-4" />
+        )}
+        <span>Create verification link</span>
+      </button>
+    </section>
+  );
+}
+
 export function ChatVerifyPage({
   theme,
   onToggleTheme,

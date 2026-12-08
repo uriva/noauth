@@ -7,7 +7,6 @@ import {
   Code2,
   Github,
   Loader2,
-  MessageCircle,
   Moon,
   Plus,
   ShieldCheck,
@@ -26,7 +25,7 @@ import {
 } from "./lib/clientCrypto";
 import { getAuthEntryIntent } from "./lib/intent";
 import { AuthenticatorUnlockForm } from "./components/AuthenticatorPanel";
-import { ChatVerifyPage } from "./components/ChatVerifyPage";
+import { ChatCheckCard, ChatVerifyPage } from "./components/ChatVerifyPage";
 import { DocsPage } from "./components/DocsPage";
 import {
   PlatformIcon,
@@ -101,12 +100,11 @@ export function App() {
     window.scrollTo({ top: 0 });
   };
 
-  // Legacy landing hashes (#developers, #api, #lookup) now live on /docs and /verify.
+  // Legacy landing hashes (#developers, #api) now live on /docs.
   useEffect(() => {
     if (pathname !== "/") return;
     const hash = window.location.hash.replace(/^#/, "").toLowerCase();
     if (hash === "developers" || hash === "api") navigate("/docs");
-    else if (hash === "lookup") navigate("/verify");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pathname]);
 
@@ -275,7 +273,6 @@ export function App() {
         theme={theme}
         onToggleTheme={toggleTheme}
         onNavigateHome={() => navigate("/")}
-        onNavigateVerify={() => navigate("/verify")}
       />
     );
   }
@@ -283,16 +280,12 @@ export function App() {
   const isAuthRoute = pathname === "/auth" || pathname.startsWith("/auth/");
 
   const chatCheckMatch = pathname.match(/^\/v\/([A-Za-z0-9_-]{6,32})\/?$/);
-  if (
-    chatCheckMatch ||
-    pathname === "/verify" ||
-    pathname.startsWith("/verify/")
-  ) {
+  if (chatCheckMatch) {
     return (
       <ChatVerifyPage
         theme={theme}
         onToggleTheme={toggleTheme}
-        checkIdFromRoute={chatCheckMatch ? chatCheckMatch[1] : null}
+        checkIdFromRoute={chatCheckMatch[1]}
         keypair={keypair}
         unified={unified}
         onKeypairChange={(kp) => {
@@ -304,9 +297,7 @@ export function App() {
           void loadUnifiedForKey(pk);
         }}
         onNavigateHome={() => navigate("/")}
-        onNavigateVerify={(query) =>
-          navigate(query ? `/verify?${query}` : "/verify")
-        }
+        onNavigateVerify={() => navigate("/")}
       />
     );
   }
@@ -332,17 +323,6 @@ export function App() {
         </a>
 
         <div className="flex items-center gap-1.5">
-          <a
-            href="/verify"
-            onClick={(e) => {
-              e.preventDefault();
-              navigate("/verify");
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200 text-xs font-medium transition-colors"
-          >
-            <MessageCircle className="w-3.5 h-3.5" />
-            <span>Verify chat</span>
-          </a>
           <a
             href="/docs"
             onClick={(e) => {
@@ -461,9 +441,7 @@ export function App() {
                 void loadUnifiedForKey(pk);
               }}
               onNavigateHome={() => navigate("/")}
-              onNavigateVerify={(query) =>
-                navigate(query ? `/verify?${query}` : "/verify")
-              }
+              onNavigateVerify={() => navigate("/")}
             />
           </div>
         ) : (
@@ -606,7 +584,7 @@ export function App() {
                   {
                     step: "01",
                     title: "Spot chat impersonators",
-                    body: "Talking to someone on WhatsApp or DMs? Send a one-time link from /verify to confirm they really own the X, Instagram, Facebook, or LinkedIn profile they claim.",
+                    body: "Talking to someone on WhatsApp or DMs? Create a one-time verification link below to confirm they really own the X, Instagram, Facebook, or LinkedIn profile they claim.",
                   },
                   {
                     step: "02",
@@ -638,6 +616,9 @@ export function App() {
             )}
           </div>
         </section>
+
+        {/* Verify someone in chat */}
+        <ChatCheckCard />
 
         {/* Setup */}
         {true && (
