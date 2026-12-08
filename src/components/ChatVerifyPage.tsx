@@ -1058,9 +1058,6 @@ export function ChatVerifyPage({
              ================================================================= */
           <div className="space-y-6 animate-fade-in">
             <div className="space-y-2">
-              <p className="text-xs font-medium uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
-                WhatsApp · Telegram · DMs · Any chat
-              </p>
               <h1 className="text-3xl font-semibold tracking-tight leading-[1.12] text-[#0a0a0a] dark:text-white">
                 {tab === "choose"
                   ? "What do you want to do?"
@@ -1077,11 +1074,7 @@ export function ChatVerifyPage({
               )}
             </div>
 
-            {/* First: whose proof is this? */}
             <div className="space-y-2">
-              <p className="text-[11px] uppercase tracking-wider font-medium text-neutral-400 dark:text-neutral-500">
-                First: whose proof is this?
-              </p>
               <div className="grid grid-cols-1 gap-2">
                 <button
                   type="button"

@@ -315,9 +315,6 @@ export function App() {
           <>
         {/* Crisp Hero */}
         <section className="space-y-4">
-          <p className="text-xs font-medium uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
-            Free · Open source
-          </p>
           <h1 className="text-4xl sm:text-5xl font-semibold tracking-tight leading-[1.08] text-[#0a0a0a] dark:text-white">
             Put a tag in your bio. Prove it&apos;s you everywhere.
           </h1>
