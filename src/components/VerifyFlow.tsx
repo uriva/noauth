@@ -427,7 +427,6 @@ export function VerifyFlow({
         </div>
 
         <div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-neutral-500 dark:text-neutral-400">
-          {!compact && <span>Post-quantum ML-DSA-65 + Ed25519 · 54 chars</span>}
           <button
             type="button"
             onClick={() => toggleDrawer("unlock")}
