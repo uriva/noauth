@@ -599,6 +599,10 @@ export const resolveIdentity = async (
     platform: Platform;
     rawHandle: string;
     refresh?: boolean;
+    // When set, a cached DB binding for this exact key is trusted without a
+    // live bio re-scrape. Used by chat proof flows, which verify a fresh
+    // signature from that key anyway; public lookups keep the short TTL.
+    preferCachedKey?: string;
     origin: string;
     scrapeCreatorsApiKey?: string;
     proxyFetcher?: typeof fetch;
@@ -620,7 +624,9 @@ export const resolveIdentity = async (
     existing &&
     !params.refresh &&
     (existing.source === "post" ||
-      now - existing.last_checked_at < BIO_CACHE_TTL_MS);
+      now - existing.last_checked_at < BIO_CACHE_TTL_MS ||
+      (params.preferCachedKey !== undefined &&
+        existing.public_key === params.preferCachedKey));
 
   if (isFreshCache && existing) {
     const allRows = await loadRowsByPublicKey(db, existing.public_key);
@@ -1251,7 +1257,20 @@ const chatRowToPublic = (
   const verifiedAlgorithm = row.verified_algorithm
     ? normalizeAlgorithm(row.verified_algorithm)
     : null;
-  const verifiedProfiles = parseVerifiedProfilesJson(row.verified_profiles_json);
+  // Privacy: a public proof/check page may only ever expose the single
+  // profile that was actually proven, never the owner's other linked
+  // profiles. Filter here so even rows stored before this fix are safe.
+  const allVerifiedProfiles = parseVerifiedProfilesJson(
+    row.verified_profiles_json,
+  );
+  const verifiedProfiles =
+    row.verified_platform && row.verified_handle
+      ? allVerifiedProfiles.filter(
+          (p) =>
+            p.platform === row.verified_platform &&
+            p.handle.toLowerCase() === row.verified_handle?.toLowerCase(),
+        )
+      : [];
 
   return {
     id: row.id,
@@ -1514,6 +1533,7 @@ export const proveChatVerificationRequest = async (
       platform: row.expected_platform,
       rawHandle: row.expected_handle,
       refresh: false,
+      preferCachedKey: normalizedKey,
       origin: params.origin,
       scrapeCreatorsApiKey: params.scrapeCreatorsApiKey,
       fetcher: params.fetcher,
@@ -1538,7 +1558,12 @@ export const proveChatVerificationRequest = async (
     }
     verifiedPlatform = resolved.platform;
     verifiedHandle = resolved.handle;
-    linkedProfiles = resolved.linkedProfiles;
+    // Privacy: store only the proven profile, not every linked profile.
+    linkedProfiles = resolved.linkedProfiles.filter(
+      (p) =>
+        p.platform === resolved.platform &&
+        p.handle.toLowerCase() === resolved.handle.toLowerCase(),
+    );
   } else {
     if (keyRows.length === 0) {
       return {
@@ -1560,7 +1585,8 @@ export const proveChatVerificationRequest = async (
     }
     verifiedPlatform = chosen.platform;
     verifiedHandle = chosen.handle;
-    linkedProfiles = keyRows.map(rowToPublicLinkedProfile);
+    // Privacy: store only the proven profile, not every linked profile.
+    linkedProfiles = [rowToPublicLinkedProfile(chosen)];
   }
 
   const profilesJson = JSON.stringify(linkedProfiles);
@@ -1660,6 +1686,7 @@ export const createChatProofLink = async (
     platform: handleCheck.platform,
     rawHandle: handleCheck.value,
     refresh: false,
+    preferCachedKey: normalizedKey,
     origin: params.origin,
     scrapeCreatorsApiKey: params.scrapeCreatorsApiKey,
     fetcher: params.fetcher,
@@ -1691,7 +1718,14 @@ export const createChatProofLink = async (
 
   const id = generateChatVerificationId();
   const expiresAt = now + CHAT_PROOF_TTL_MS;
-  const profilesJson = JSON.stringify(resolved.linkedProfiles);
+  // Privacy: store only the proven profile, not every linked profile.
+  const profilesJson = JSON.stringify(
+    resolved.linkedProfiles.filter(
+      (p) =>
+        p.platform === resolved.platform &&
+        p.handle.toLowerCase() === resolved.handle.toLowerCase(),
+    ),
+  );
 
   await db
     .prepare(

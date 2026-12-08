@@ -247,13 +247,6 @@ function VerifiedResultCard({
   const platform = check.verifiedPlatform;
   const display = check.verifiedDisplay ?? check.verifiedHandle ?? "Profile";
   const url = check.verifiedUrl;
-  const otherProfiles = check.verifiedProfiles.filter(
-    (p) =>
-      !(
-        p.platform === check.verifiedPlatform &&
-        p.handle === check.verifiedHandle
-      ),
-  );
 
   return (
     <div className="rounded-2xl border border-emerald-200 dark:border-emerald-900/70 bg-emerald-50/50 dark:bg-emerald-950/20 p-5 space-y-4 animate-fade-in">
@@ -338,29 +331,6 @@ function VerifiedResultCard({
             This proof link is over 24 hours old. To be 100% sure right now,
             send them a fresh live check.
           </span>
-        </div>
-      )}
-
-      {otherProfiles.length > 0 && (
-        <div className="space-y-1.5">
-          <div className="text-[11px] text-neutral-500 dark:text-neutral-400">
-            Also verified under the same owner:
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {otherProfiles.map((p) => (
-              <a
-                key={`${p.platform}-${p.handle}`}
-                href={p.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white dark:bg-[#161616] border border-neutral-200 dark:border-neutral-800 hover:border-black dark:hover:border-white text-xs font-medium text-neutral-800 dark:text-neutral-200 transition-colors"
-              >
-                <PlatformIcon platform={p.platform} className="w-3.5 h-3.5" />
-                <span>{p.display}</span>
-                <ArrowUpRight className="w-3 h-3 opacity-50" />
-              </a>
-            ))}
-          </div>
         </div>
       )}
 

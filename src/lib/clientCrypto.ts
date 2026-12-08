@@ -204,6 +204,18 @@ export const importSecretBackup = async (
   return kp;
 };
 
+// ML-DSA-65 key derivation from the 32-byte seed is deterministic, so cache
+// the derived keypair per seed instead of re-running keygen on every signature.
+let cachedPqSeedB64 = "";
+let cachedPqKeys: ReturnType<typeof ml_dsa65.keygen> | null = null;
+
+const getPqKeys = (seedB64: string): ReturnType<typeof ml_dsa65.keygen> => {
+  if (cachedPqKeys && cachedPqSeedB64 === seedB64) return cachedPqKeys;
+  cachedPqKeys = ml_dsa65.keygen(base64UrlDecode(seedB64));
+  cachedPqSeedB64 = seedB64;
+  return cachedPqKeys;
+};
+
 /**
  * Produces a Post-Quantum Hybrid signature (`pq1:<ed25519_sig>.<mldsa65_sig>`).
  */
@@ -234,8 +246,7 @@ export const signMessageWithKeypair = async (
   const edSigB64 = base64UrlEncode(new Uint8Array(edSigBuf));
 
   // 2. Post-Quantum NIST FIPS 204 ML-DSA-65 signature
-  const pqSeedBytes = base64UrlDecode(kp.mlDsa65Seed);
-  const pqKeys = ml_dsa65.keygen(pqSeedBytes);
+  const pqKeys = getPqKeys(kp.mlDsa65Seed);
   const pqSigBytes = ml_dsa65.sign(msgBytes, pqKeys.secretKey);
   const pqSigB64 = base64UrlEncode(pqSigBytes);
 
