@@ -211,17 +211,9 @@ export function AuthPage({
         {intent === "choose" ? (
           <div className="space-y-5 animate-fade-in">
             <div className="space-y-1.5">
-              <p className="text-xs font-medium uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
-                Start here
-              </p>
               <h1 className="text-2xl font-semibold tracking-tight text-[#0a0a0a] dark:text-white">
                 What do you want to do?
               </h1>
-              <p className="text-sm text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                First pick a side: provide proof of your own profile, or get
-                proof of someone else's. Next you will choose the network
-                and profile.
-              </p>
             </div>
 
             <div className="space-y-2.5">
@@ -234,9 +226,8 @@ export function AuthPage({
                   <ShieldCheck className="w-4 h-4 shrink-0" />
                   Provide proof of my profile
                 </span>
-                <span className="block text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                  An app wants to verify you. Sign in with it: next, choose
-                  which of your profiles to prove.
+                <span className="block text-xs text-neutral-500 dark:text-neutral-400">
+                  Sign in to an app
                 </span>
               </button>
 
@@ -249,9 +240,8 @@ export function AuthPage({
                   <Send className="w-4 h-4 shrink-0" />
                   Send proof to someone
                 </span>
-                <span className="block text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                  Send a signed proof link in WhatsApp or any chat. Next,
-                  choose which of your profiles it proves.
+                <span className="block text-xs text-neutral-500 dark:text-neutral-400">
+                  Proof link for WhatsApp / DMs
                 </span>
               </button>
 
@@ -264,9 +254,8 @@ export function AuthPage({
                   <UserCheck className="w-4 h-4 shrink-0" />
                   I want proof of a profile
                 </span>
-                <span className="block text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                  Checking someone else? Next, choose their network and
-                  handle, then send them a one-time link to confirm it.
+                <span className="block text-xs text-neutral-500 dark:text-neutral-400">
+                  Check someone else
                 </span>
               </button>
             </div>
@@ -274,13 +263,13 @@ export function AuthPage({
         ) : !keypair ? (
           <div className="flex flex-col items-center justify-center py-16 gap-3 text-neutral-400">
             <Loader2 className="w-5 h-5 animate-spin" />
-            <span className="text-xs">Loading post-quantum key…</span>
+            <span className="text-xs">Loading…</span>
           </div>
         ) : signedResult ? (
           <section className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-5 space-y-4">
             <div className="flex items-center gap-2 text-emerald-600 dark:text-emerald-400 text-sm font-semibold">
               <Check className="w-4 h-4" />
-              <span>Post-quantum challenge signed</span>
+              <span>Signed</span>
             </div>
             <pre className="rounded-xl bg-neutral-50 dark:bg-[#0b0b0b] border border-neutral-200 dark:border-neutral-800 p-3 font-mono-code text-[11px] overflow-x-auto">
               {JSON.stringify(signedResult, null, 2)}
@@ -297,19 +286,11 @@ export function AuthPage({
         ) : (
           <div className="space-y-5">
             <div className="space-y-1.5">
-              <p className="text-xs font-medium uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
-                {hasAppRequest ? "Post-quantum sign-in" : "Step 2 · Choose a profile"}
-              </p>
               <h1 className="text-2xl font-semibold tracking-tight text-[#0a0a0a] dark:text-white">
                 {hasExplicitApp
                   ? `${appName} wants to verify your identity`
                   : "Prove who you are"}
               </h1>
-              <p className="text-sm text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                {hasExplicitApp
-                  ? "Choose which profile to prove, then sign."
-                  : "Choose which of your profiles to prove, then sign the challenge below."}
-              </p>
               {redirectUrl && (
                 <p className="text-xs font-mono-code text-neutral-500 dark:text-neutral-400">
                   → {redirectUrl.host}
@@ -322,7 +303,7 @@ export function AuthPage({
                   className="inline-flex items-center gap-1.5 text-xs font-medium text-neutral-500 hover:text-black dark:hover:text-white cursor-pointer"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
-                  <span>What do you want to do?</span>
+                  <span>Other options</span>
                 </button>
               )}
             </div>
@@ -402,10 +383,6 @@ export function AuthPage({
               </section>
             ) : (
               <section className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-5 space-y-4">
-                <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                  Choose a network in the form below, then link the profile
-                  you want to prove.
-                </p>
                 <div className="flex items-center justify-between gap-2">
                   <div className="inline-flex p-0.5 rounded-full bg-neutral-100 dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800">
                     <button
@@ -485,7 +462,7 @@ export function AuthPage({
       </main>
 
       <footer className="w-full max-w-md mx-auto px-5 pb-6 text-[11px] text-neutral-400 dark:text-neutral-500 text-center">
-        Post-quantum ML-DSA-65 + Ed25519 · Free forever · Private key stays local
+        Free forever · Key stays local
       </footer>
     </div>
   );

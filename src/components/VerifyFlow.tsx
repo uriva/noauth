@@ -427,13 +427,13 @@ export function VerifyFlow({
         </div>
 
         <div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-neutral-500 dark:text-neutral-400">
-          <span>Post-quantum ML-DSA-65 + Ed25519 · 54 chars</span>
+          {!compact && <span>Post-quantum ML-DSA-65 + Ed25519 · 54 chars</span>}
           <button
             type="button"
             onClick={() => toggleDrawer("unlock")}
-            className="underline underline-offset-2 hover:text-black dark:hover:text-white cursor-pointer"
+            className="ml-auto underline underline-offset-2 hover:text-black dark:hover:text-white cursor-pointer"
           >
-            Already set up? Unlock on this device
+            {compact ? "Unlock existing key" : "Already set up? Unlock on this device"}
           </button>
         </div>
       </div>
