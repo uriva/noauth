@@ -990,17 +990,22 @@ export function ChatVerifyPage({
             <div className="space-y-5 animate-fade-in">
               <div className="space-y-1.5">
                 <p className="text-xs font-medium uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
-                  Chat identity check ·{" "}
+                  Profile verification ·{" "}
                   {formatTimeLeft(activeCheck.expiresAt, now)}
                 </p>
                 <h1 className="text-2xl font-semibold tracking-tight text-[#0a0a0a] dark:text-white leading-snug">
-                  {activeCheck.context
-                    ? `${activeCheck.context} wants to confirm it's really you`
-                    : "Someone wants to confirm it's really you"}
+                  {activeCheck.expectedDisplay
+                    ? activeCheck.context
+                      ? `Confirm you own ${activeCheck.expectedDisplay} for ${activeCheck.context}`
+                      : `Confirm you own ${activeCheck.expectedDisplay}`
+                    : activeCheck.context
+                      ? `Confirm your social profile for ${activeCheck.context}`
+                      : "Confirm your social profile"}
                 </h1>
                 <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                  Only confirm if you&apos;re currently chatting with this
-                  person.
+                  {activeCheck.context
+                    ? `${activeCheck.context} will see the profile you confirm.`
+                    : "The person who sent you this link will see the profile you confirm."}
                 </p>
               </div>
 

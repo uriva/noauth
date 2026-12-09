@@ -161,7 +161,7 @@ export const buildChatCheckMeta = (
     title: "Confirm your social profile — NoAuth",
     description: context
       ? `${context} wants to confirm your social profile on NoAuth. Tap to confirm in 30 seconds.`
-      : "Someone wants to confirm your social profile on NoAuth. Tap to confirm in 30 seconds.",
+      : "Tap to confirm which social profile you own on NoAuth. Takes 30 seconds — link expires in 30 minutes.",
     url,
     image,
     imageAlt,
