@@ -232,6 +232,7 @@ export function AuthenticatorUnlockForm({
   onUnlocked,
   initialPlatform,
   initialHandle,
+  initialPublicKey,
 }: {
   onUnlocked: (result: {
     keypair: StoredPQKeypair;
@@ -239,11 +240,17 @@ export function AuthenticatorUnlockForm({
   }) => void;
   initialPlatform?: Platform;
   initialHandle?: string;
+  initialPublicKey?: string;
 }) {
+  const lockedToKey = Boolean(initialPublicKey);
   const [platform, setPlatform] = useState<Platform>(
     initialPlatform ?? "twitter",
   );
-  const [handle, setHandle] = useState(initialHandle ?? "");
+  const [handle, setHandle] = useState(
+    initialPublicKey
+      ? `noauth:pq1:${initialPublicKey}`
+      : (initialHandle ?? ""),
+  );
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -253,9 +260,11 @@ export function AuthenticatorUnlockForm({
     setError(null);
     setBusy(true);
     try {
-      const trimmed = handle.trim();
+      const trimmed = initialPublicKey ? initialPublicKey : handle.trim();
       const isRawKey =
-        trimmed.startsWith("noauth:") || /^[A-Za-z0-9_-]{43}$/.test(trimmed);
+        lockedToKey ||
+        trimmed.startsWith("noauth:") ||
+        /^[A-Za-z0-9_-]{43}$/.test(trimmed);
 
       const res = await fetch("/api/web/totp/unlock", {
         method: "POST",
@@ -292,39 +301,43 @@ export function AuthenticatorUnlockForm({
 
   return (
     <form onSubmit={handleUnlock} className="space-y-3 animate-fade-in">
-      <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-neutral-100 dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800">
-        {ALL_PLATFORMS.map((p) => {
-          const active = platform === p;
-          return (
-            <button
-              key={p}
-              type="button"
-              aria-label={PLATFORM_META[p].label}
-              title={PLATFORM_META[p].label}
-              onClick={() => {
-                setPlatform(p);
-                setError(null);
-              }}
-              className={`inline-flex items-center justify-center py-2 px-2 rounded-lg transition-all cursor-pointer ${
-                active
-                  ? "bg-white dark:bg-[#1a1a1a] text-black dark:text-white shadow-xs"
-                  : "text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200"
-              }`}
-            >
-              <PlatformIcon platform={p} className="w-4 h-4 shrink-0" />
-            </button>
-          );
-        })}
-      </div>
+      {!lockedToKey && (
+        <>
+          <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-neutral-100 dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800">
+            {ALL_PLATFORMS.map((p) => {
+              const active = platform === p;
+              return (
+                <button
+                  key={p}
+                  type="button"
+                  aria-label={PLATFORM_META[p].label}
+                  title={PLATFORM_META[p].label}
+                  onClick={() => {
+                    setPlatform(p);
+                    setError(null);
+                  }}
+                  className={`inline-flex items-center justify-center py-2 px-2 rounded-lg transition-all cursor-pointer ${
+                    active
+                      ? "bg-white dark:bg-[#1a1a1a] text-black dark:text-white shadow-xs"
+                      : "text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200"
+                  }`}
+                >
+                  <PlatformIcon platform={p} className="w-4 h-4 shrink-0" />
+                </button>
+              );
+            })}
+          </div>
 
-      <input
-        type="text"
-        value={handle}
-        onChange={(e) => setHandle(e.target.value)}
-        placeholder={`${PLATFORM_META[platform].placeholder} (or noauth:pq1:...)`}
-        required
-        className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0d0d0d] border border-neutral-200 dark:border-neutral-800 text-sm text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-600 focus:outline-none focus:border-black dark:focus:border-white transition-colors"
-      />
+          <input
+            type="text"
+            value={handle}
+            onChange={(e) => setHandle(e.target.value)}
+            placeholder={`${PLATFORM_META[platform].placeholder} (or noauth:pq1:...)`}
+            required
+            className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0d0d0d] border border-neutral-200 dark:border-neutral-800 text-sm text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-600 focus:outline-none focus:border-black dark:focus:border-white transition-colors"
+          />
+        </>
+      )}
 
       <input
         type="text"

@@ -71,6 +71,41 @@ function createMockD1(): D1Database {
         const [id] = args as [string];
         return (chatChecks.get(id) ?? null) as T;
       }
+      if (
+        normalized.startsWith(
+          "SELECT id FROM chat_verifications WHERE short_code = ?",
+        )
+      ) {
+        const [code, now] = args as [string, number];
+        for (const row of chatChecks.values()) {
+          if (
+            row.short_code === code &&
+            row.mode === "request" &&
+            row.status === "pending" &&
+            row.expires_at > now
+          ) {
+            return { id: row.id } as T;
+          }
+        }
+        return null as T;
+      }
+      if (
+        normalized.startsWith(
+          "SELECT id, expires_at FROM chat_verifications WHERE short_code = ?",
+        )
+      ) {
+        const [code] = args as [string];
+        const matches = Array.from(chatChecks.values())
+          .filter(
+            (r) =>
+              r.short_code === code &&
+              r.mode === "request" &&
+              r.status === "pending",
+          )
+          .sort((a, b) => b.created_at - a.created_at);
+        const top = matches[0];
+        return (top ? { id: top.id, expires_at: top.expires_at } : null) as T;
+      }
       throw new Error(`Unhandled first() SQL: ${normalized}`);
     },
     async all<T>() {
@@ -242,15 +277,19 @@ function createMockD1(): D1Database {
         if (normalized.includes("'request', 'pending'")) {
           const [
             id,
+            shortCode,
             expectedPlatform,
             expectedHandle,
+            expectedPublicKey,
             context,
             challenge,
             createdAt,
             expiresAt,
           ] = args as [
             string,
+            string | null,
             ChatVerificationRow["expected_platform"],
+            string | null,
             string | null,
             string | null,
             string,
@@ -261,8 +300,10 @@ function createMockD1(): D1Database {
             id,
             mode: "request",
             status: "pending",
+            short_code: shortCode,
             expected_platform: expectedPlatform,
             expected_handle: expectedHandle,
+            expected_public_key: expectedPublicKey,
             context,
             challenge,
             verified_public_key: null,
@@ -351,6 +392,7 @@ function createMockD1(): D1Database {
         const row = chatChecks.get(id);
         if (row && row.status === "pending") {
           row.status = "verified";
+          row.short_code = null;
           row.verified_public_key = verifiedPublicKey;
           row.verified_algorithm = verifiedAlgorithm;
           row.verified_platform = verifiedPlatform;
@@ -1205,6 +1247,128 @@ describe("NoAuth Post-Quantum Worker API & Authenticator Vault", () => {
     expect(postData.ok).toBe(true);
     expect(postData.identity.handle).toBe("zuck");
     expect(postData.identity.source).toBe("post");
+  });
+
+  it("supports spoken 6-digit codes on voice calls and direct key-only checks without social profiles", async () => {
+    const db = createMockD1();
+    const env: Env = {
+      DB: db,
+      PUBLIC_BASE_URL: "https://noauth.uriv.me",
+    };
+
+    // Neither person has linked any social profile on the server
+    const realPerson = await makePQKeypair();
+    const voiceCloneScammer = await makePQKeypair();
+    const app = createApp({
+      fetcher: async () => new Response("", { status: 404 }),
+    });
+
+    // 1. Verifier creates a direct key check using the person's noauth:pq1:... tag
+    const createRes = await app.request(
+      "https://noauth.uriv.me/api/web/checks",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          expectedPublicKey: formatBioTag(realPerson.keyId, "ml-dsa-65+ed25519"),
+        }),
+      },
+      env,
+    );
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as {
+      ok: boolean;
+      check: {
+        id: string;
+        status: string;
+        shortCode: string | null;
+        expectedPublicKey: string | null;
+        challenge: string;
+      };
+    };
+    expect(created.ok).toBe(true);
+    expect(created.check.status).toBe("pending");
+    expect(created.check.expectedPublicKey).toBe(realPerson.keyId);
+    expect(created.check.shortCode).toMatch(/^\d{6}$/);
+
+    // 2. Spoken 6-digit code resolves to the pending check id (even with spaces/dashes)
+    const spoken = created.check.shortCode!;
+    const spaced = `${spoken.slice(0, 3)}-${spoken.slice(3)}`;
+    const lookupRes = await app.request(
+      `https://noauth.uriv.me/api/web/checks/code/${encodeURIComponent(spaced)}`,
+      {},
+      env,
+    );
+    expect(lookupRes.status).toBe(200);
+    const lookupData = (await lookupRes.json()) as { ok: boolean; id: string };
+    expect(lookupData).toEqual({ ok: true, id: created.check.id });
+
+    // Invalid code format returns 400; unknown code returns 404
+    const badFormat = await app.request(
+      "https://noauth.uriv.me/api/web/checks/code/123",
+      {},
+      env,
+    );
+    expect(badFormat.status).toBe(400);
+
+    // 3. Impostor with a different key is rejected
+    const scammerSig = await voiceCloneScammer.sign(created.check.challenge);
+    const scammerRes = await app.request(
+      `https://noauth.uriv.me/api/web/checks/${created.check.id}/prove`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          publicKey: voiceCloneScammer.keyId,
+          fullPublicKey: voiceCloneScammer.fullPublicKey,
+          signature: scammerSig,
+        }),
+      },
+      env,
+    );
+    expect(scammerRes.status).toBe(400);
+
+    // 4. Real key holder confirms without any linked social profile!
+    const realSig = await realPerson.sign(created.check.challenge);
+    const proveRes = await app.request(
+      `https://noauth.uriv.me/api/web/checks/${created.check.id}/prove`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          publicKey: realPerson.keyId,
+          fullPublicKey: realPerson.fullPublicKey,
+          signature: realSig,
+        }),
+      },
+      env,
+    );
+    expect(proveRes.status).toBe(200);
+    const proved = (await proveRes.json()) as {
+      ok: boolean;
+      check: {
+        status: string;
+        shortCode: string | null;
+        verifiedPublicKey: string;
+        verifiedPlatform: string | null;
+        verifiedHandle: string | null;
+        postQuantum: boolean;
+      };
+    };
+    expect(proved.check.status).toBe("verified");
+    expect(proved.check.shortCode).toBeNull();
+    expect(proved.check.verifiedPublicKey).toBe(realPerson.keyId);
+    expect(proved.check.verifiedPlatform).toBeNull();
+    expect(proved.check.verifiedHandle).toBeNull();
+    expect(proved.check.postQuantum).toBe(true);
+
+    // 5. Short code no longer resolves once verified (privacy)
+    const afterVerifyLookup = await app.request(
+      `https://noauth.uriv.me/api/web/checks/code/${spoken}`,
+      {},
+      env,
+    );
+    expect(afterVerifyLookup.status).toBe(404);
   });
 
   it("builds residential proxy URLs cleanly with defaults and custom domains", () => {

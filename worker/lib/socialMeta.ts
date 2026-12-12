@@ -55,10 +55,10 @@ export const buildVerifyPageMeta = (origin: string): SocialMeta => {
   return {
     title: "Verify who you're talking to — NoAuth",
     description:
-      "Send a one-time link on WhatsApp or DMs to confirm someone actually owns the Instagram, X, Facebook, or LinkedIn profile they claim.",
+      "Send a one-time link or read a 6-digit code aloud on a call to confirm it's really them — even against AI voice cloning, deepfakes, or chat impersonators.",
     url: `${base}/verify`,
     image: `${base}/og-verify.png`,
-    imageAlt: "NoAuth Verify — Confirm who you're talking to on WhatsApp or DMs",
+    imageAlt: "NoAuth Verify — Confirm who you're talking to on calls or chat",
   };
 };
 
@@ -117,7 +117,19 @@ export const buildChatCheckMeta = (
   const context = cleanSnippet(check.context, 80);
 
   if (check.status === "verified") {
-    const display = check.verifiedDisplay ?? "this profile";
+    if (!check.verifiedDisplay) {
+      return {
+        title: "Verified identity — NoAuth",
+        description:
+          "Confirmed — they proved live control of the expected NoAuth key.",
+        url,
+        image,
+        imageAlt: "Verified identity on NoAuth",
+        robots: "noindex, nofollow",
+      };
+    }
+
+    const display = check.verifiedDisplay;
     const platformLabel = check.verifiedPlatform
       ? PLATFORM_LABELS[check.verifiedPlatform]
       : "social media";
@@ -126,7 +138,7 @@ export const buildChatCheckMeta = (
         ? `"${context}" — Verified owner of ${display} on ${platformLabel}.`
         : check.mode === "proof"
           ? `Verified owner of ${display} on ${platformLabel}. Tap to view cryptographic proof.`
-          : `Confirmed — the person you're chatting with owns ${display} on ${platformLabel}.`;
+          : `Confirmed — they proved live control of ${display} on ${platformLabel}.`;
 
     return {
       title: `Verified: ${display} — NoAuth`,
@@ -157,11 +169,24 @@ export const buildChatCheckMeta = (
     };
   }
 
+  if (check.expectedPublicKey) {
+    return {
+      title: "Confirm it's really you — NoAuth",
+      description: context
+        ? `${context} wants to confirm it's really you with your NoAuth key. Tap to confirm in seconds.`
+        : "Tap to confirm it's really you with your NoAuth key. Takes seconds — link expires in 30 minutes.",
+      url,
+      image,
+      imageAlt,
+      robots: "noindex, nofollow",
+    };
+  }
+
   return {
-    title: "Confirm your social profile — NoAuth",
+    title: "Confirm it's really you — NoAuth",
     description: context
-      ? `${context} wants to confirm your social profile on NoAuth. Tap to confirm in 30 seconds.`
-      : "Tap to confirm which social profile you own on NoAuth. Takes 30 seconds — link expires in 30 minutes.",
+      ? `${context} wants to confirm it's really you on NoAuth. Tap to confirm in seconds.`
+      : "Tap to confirm it's really you on NoAuth. Takes seconds — link expires in 30 minutes.",
     url,
     image,
     imageAlt,

@@ -230,6 +230,60 @@ describe("Dynamic route social previews", () => {
     expect(missingHtml).toContain("<title>Verification link expired — NoAuth</title>");
   });
 
+  it("rewrites /v/:id cleanly for direct key-only checks (pending and verified)", async () => {
+    const now = Date.now();
+    const keyPendingRow: ChatVerificationRow = {
+      id: "key_pend1234",
+      mode: "request",
+      status: "pending",
+      short_code: "482917",
+      expected_platform: null,
+      expected_handle: null,
+      expected_public_key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      context: null,
+      challenge: "test-challenge",
+      verified_public_key: null,
+      verified_algorithm: null,
+      verified_platform: null,
+      verified_handle: null,
+      verified_profiles_json: null,
+      signature: null,
+      created_at: now,
+      expires_at: now + 30 * 60_000,
+      verified_at: null,
+    };
+    const keyVerifiedRow: ChatVerificationRow = {
+      ...keyPendingRow,
+      id: "key_done1234",
+      status: "verified",
+      short_code: null,
+      verified_public_key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      verified_algorithm: "ml-dsa-65+ed25519",
+      verified_profiles_json: "[]",
+      signature: "pq1:sig",
+      verified_at: now,
+    };
+
+    const app = createApp();
+    const env = createMockEnv([keyPendingRow, keyVerifiedRow]);
+
+    const pendingRes = await app.fetch(
+      new Request("https://noauth.uriv.me/v/key_pend1234"),
+      env,
+    );
+    const pendingHtml = await pendingRes.text();
+    expect(pendingHtml).toContain(
+      "<title>Confirm it&#39;s really you — NoAuth</title>",
+    );
+
+    const verifiedRes = await app.fetch(
+      new Request("https://noauth.uriv.me/v/key_done1234"),
+      env,
+    );
+    const verifiedHtml = await verifiedRes.text();
+    expect(verifiedHtml).toContain("<title>Verified identity — NoAuth</title>");
+  });
+
   it("rewrites /auth with optional app name and safe escaping", async () => {
     const app = createApp();
     const env = createMockEnv();

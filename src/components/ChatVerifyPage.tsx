@@ -9,19 +9,33 @@ import {
   ChevronDown,
   Clock,
   Copy,
+  KeyRound,
   Link2,
   Loader2,
   Moon,
+  Phone,
   RefreshCw,
   Share2,
   ShieldCheck,
   Smartphone,
   Sun,
+  Upload,
+  X,
 } from "lucide-react";
 import {
+  importSecretBackup,
   signMessageWithKeypair,
   type StoredPQKeypair,
 } from "../lib/clientCrypto";
+import {
+  findTrustedKeyLabel,
+  formatShortKeyTag,
+  loadTrustedKeys,
+  normalizeKeyTagClient,
+  removeTrustedKey,
+  saveTrustedKey,
+  type TrustedKeyEntry,
+} from "../lib/trustedKeys";
 import { AuthenticatorUnlockForm } from "./AuthenticatorPanel";
 import {
   PLATFORM_META,
@@ -39,10 +53,12 @@ export interface PublicChatVerification {
   mode: "request" | "proof";
   status: "pending" | "verified" | "expired";
   shareUrl: string;
+  shortCode: string | null;
   expectedPlatform: Platform | null;
   expectedHandle: string | null;
   expectedDisplay: string | null;
   expectedUrl: string | null;
+  expectedPublicKey: string | null;
   context: string | null;
   challenge: string;
   profileAlreadyOnNoAuth: boolean;
@@ -60,6 +76,9 @@ export interface PublicChatVerification {
   verifiedAt: number | null;
   isStaleProof: boolean;
 }
+
+const formatSpokenCode = (code: string): string =>
+  code.length === 6 ? `${code.slice(0, 3)} ${code.slice(3)}` : code;
 
 const formatRelativeTime = (ts: number, now: number): string => {
   const diffSec = Math.max(0, Math.floor((now - ts) / 1000));
@@ -196,6 +215,59 @@ function ShareActions({
   );
 }
 
+function SpokenCodeBox({ code }: { code: string }) {
+  const [copied, setCopied] = useState(false);
+  const formatted = formatSpokenCode(code);
+
+  const copyCode = async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // ignore
+    }
+  };
+
+  return (
+    <div className="rounded-xl bg-neutral-50 dark:bg-[#0b0b0b] border border-neutral-200 dark:border-neutral-800 px-3.5 py-3 space-y-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-neutral-500 dark:text-neutral-400">
+          <Phone className="w-3 h-3 shrink-0" />
+          <span>On a call? Read this code aloud</span>
+        </span>
+        <button
+          type="button"
+          onClick={copyCode}
+          className="inline-flex items-center gap-1 text-[11px] font-medium text-neutral-600 hover:text-black dark:text-neutral-300 dark:hover:text-white cursor-pointer"
+        >
+          {copied ? (
+            <>
+              <Check className="w-3 h-3 text-emerald-500" />
+              <span>Copied</span>
+            </>
+          ) : (
+            <>
+              <Copy className="w-3 h-3" />
+              <span>Copy</span>
+            </>
+          )}
+        </button>
+      </div>
+      <div className="font-mono-code text-2xl font-semibold tracking-[0.2em] text-[#0a0a0a] dark:text-white select-all">
+        {formatted}
+      </div>
+      <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+        They open <span className="font-mono-code">noauth.uriv.me</span>, tap{" "}
+        <span className="font-medium text-neutral-700 dark:text-neutral-300">
+          Got a code?
+        </span>
+        , and enter these 6 digits.
+      </p>
+    </div>
+  );
+}
+
 function VerifiedResultCard({
   check,
   now,
@@ -210,8 +282,10 @@ function VerifiedResultCard({
   const [showTech, setShowTech] = useState(false);
 
   const platform = check.verifiedPlatform;
-  const display = check.verifiedDisplay ?? check.verifiedHandle ?? "Profile";
+  const display = check.verifiedDisplay ?? check.verifiedHandle ?? null;
   const url = check.verifiedUrl;
+  const trustedLabel = findTrustedKeyLabel(check.verifiedPublicKey);
+  const isKeyOnly = !display;
 
   return (
     <div className="rounded-2xl border border-emerald-200 dark:border-emerald-900/70 bg-emerald-50/50 dark:bg-emerald-950/20 p-5 space-y-4 animate-fade-in">
@@ -222,22 +296,49 @@ function VerifiedResultCard({
         <div className="space-y-1 min-w-0">
           <h2 className="text-base font-semibold text-neutral-900 dark:text-white leading-snug">
             {justConfirmed
-              ? "Confirmed! You can head back to your chat."
-              : check.mode === "proof"
-                ? `Verified owner of ${display}`
-                : `Confirmed — they own ${display}`}
+              ? "Confirmed! You can head back to your call or chat."
+              : isKeyOnly
+                ? trustedLabel
+                  ? `Confirmed — it's really ${trustedLabel}`
+                  : "Confirmed — matched expected key"
+                : check.mode === "proof"
+                  ? `Verified owner of ${display}`
+                  : `Confirmed — it's really ${display}`}
           </h2>
           <p className="text-xs text-neutral-600 dark:text-neutral-300 leading-relaxed">
             {justConfirmed
-              ? "The person you're chatting with sees a green check on their screen now."
-              : check.mode === "proof"
-                ? "The owner of this profile signed this link, though proof links can be forwarded. Send a fresh check to be sure."
-                : "The person you're chatting with proved they control this social profile."}
+              ? "The person who sent this check sees a green checkmark on their screen now."
+              : isKeyOnly
+                ? "They proved live control of the exact NoAuth key you expected — no social profile needed."
+                : check.mode === "proof"
+                  ? "The owner of this profile signed this link, though proof links can be forwarded. Send a fresh check to be sure."
+                  : "They proved live control of this social profile with their cryptographic key."}
           </p>
         </div>
       </div>
 
-      {platform && url && (
+      {isKeyOnly && check.verifiedPublicKey && (
+        <div className="rounded-xl bg-white dark:bg-[#111111] border border-neutral-200/90 dark:border-neutral-800 p-3.5 space-y-1.5">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-8 h-8 rounded-full bg-neutral-100 dark:bg-neutral-900 flex items-center justify-center shrink-0">
+              <KeyRound className="w-4 h-4 text-neutral-900 dark:text-neutral-100" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="text-sm font-semibold text-neutral-900 dark:text-white truncate">
+                  {trustedLabel || "Matched personal key"}
+                </span>
+                <BadgeCheck className="w-4 h-4 text-sky-500 shrink-0" />
+              </div>
+              <div className="font-mono-code text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
+                {formatShortKeyTag(check.verifiedPublicKey)}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {platform && url && display && (
         <div className="rounded-xl bg-white dark:bg-[#111111] border border-neutral-200/90 dark:border-neutral-800 p-3.5 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -281,7 +382,7 @@ function VerifiedResultCard({
       {check.context && (
         <div className="rounded-xl bg-white/80 dark:bg-[#111111] border border-neutral-200/80 dark:border-neutral-800 px-3.5 py-2.5 space-y-0.5">
           <div className="text-[10px] uppercase tracking-wider font-medium text-neutral-400 dark:text-neutral-500">
-            {check.mode === "proof" ? "Signed message" : "Chat context"}
+            {check.mode === "proof" ? "Signed message" : "Context"}
           </div>
           <p className="text-xs text-neutral-800 dark:text-neutral-200 leading-relaxed">
             {check.mode === "proof" ? `"${check.context}"` : check.context}
@@ -356,7 +457,11 @@ function VerifiedResultCard({
   );
 }
 
-export function ChatCheckCard() {
+export function ChatCheckCard({
+  onOpenCheck,
+}: {
+  onOpenCheck?: (id: string) => void;
+} = {}) {
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const [activeCheck, setActiveCheck] = useState<PublicChatVerification | null>(
@@ -368,6 +473,18 @@ export function ChatCheckCard() {
       : false,
   );
   const [now, setNow] = useState(() => Date.now());
+
+  // Compact secondary drawers on the verify card
+  const [panel, setPanel] = useState<"none" | "code" | "key">("none");
+  const [codeInput, setCodeInput] = useState("");
+  const [codeBusy, setCodeBusy] = useState(false);
+  const [codeError, setCodeError] = useState<string | null>(null);
+
+  const [keyInput, setKeyInput] = useState("");
+  const [keyLabelInput, setKeyLabelInput] = useState("");
+  const [trustedKeys, setTrustedKeys] = useState<TrustedKeyEntry[]>(() =>
+    loadTrustedKeys(),
+  );
 
   const fetchCheck = useCallback(async (id: string, quiet = false) => {
     if (!quiet) {
@@ -431,14 +548,16 @@ export function ChatCheckCard() {
     return () => window.clearInterval(timer);
   }, [activeCheck]);
 
-  const handleCreate = async () => {
+  const handleCreate = async (expectedPublicKey?: string) => {
     setCreateError(null);
     setCreating(true);
     try {
       const res = await fetch("/api/web/checks", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
+        body: JSON.stringify(
+          expectedPublicKey ? { expectedPublicKey } : {},
+        ),
       });
       const data = (await res.json()) as {
         ok?: boolean;
@@ -446,10 +565,11 @@ export function ChatCheckCard() {
         error?: string;
       };
       if (!res.ok || !data.ok || !data.check) {
-        setCreateError(data.error || "Could not create verification link.");
+        setCreateError(data.error || "Could not create verification check.");
         return;
       }
       setActiveCheck(data.check);
+      setPanel("none");
       setNow(Date.now());
       if (typeof window !== "undefined") {
         window.history.replaceState(
@@ -459,9 +579,65 @@ export function ChatCheckCard() {
         );
       }
     } catch {
-      setCreateError("Network error while creating verification link.");
+      setCreateError("Network error while creating verification check.");
     } finally {
       setCreating(false);
+    }
+  };
+
+  const handleCreateKeyCheck = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreateError(null);
+    const normalized = normalizeKeyTagClient(keyInput);
+    if (!normalized) {
+      setCreateError(
+        "Paste a valid NoAuth key tag (noauth:pq1:...) or 43-character key.",
+      );
+      return;
+    }
+    if (keyLabelInput.trim()) {
+      setTrustedKeys(saveTrustedKey(keyLabelInput, normalized));
+    }
+    await handleCreate(normalized);
+    setKeyInput("");
+    setKeyLabelInput("");
+  };
+
+  const handleLookupCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCodeError(null);
+    const digits = codeInput.replace(/\D/g, "");
+    if (digits.length !== 6) {
+      setCodeError("Enter all 6 digits.");
+      return;
+    }
+    setCodeBusy(true);
+    try {
+      const res = await fetch(
+        `/api/web/checks/code/${encodeURIComponent(digits)}`,
+      );
+      const data = (await res.json()) as {
+        ok?: boolean;
+        id?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.id) {
+        setCodeError(
+          data.error || "Code not found or expired. Ask them for a fresh code.",
+        );
+        return;
+      }
+      setCodeInput("");
+      setPanel("none");
+      if (onOpenCheck) {
+        onOpenCheck(data.id);
+      } else if (typeof window !== "undefined") {
+        window.location.href = `/v/${encodeURIComponent(data.id)}`;
+      }
+    } catch {
+      setCodeError("Network error while looking up that code.");
+    } finally {
+      setCodeBusy(false);
     }
   };
 
@@ -498,9 +674,12 @@ export function ChatCheckCard() {
   }
 
   if (activeCheck && activeCheck.status === "pending") {
+    const trustedLabel = findTrustedKeyLabel(activeCheck.expectedPublicKey);
+    const waitingTarget =
+      activeCheck.expectedDisplay ?? trustedLabel ?? "them";
     const shareMessage = activeCheck.expectedDisplay
       ? `Hey, can you tap this link to confirm you own ${activeCheck.expectedDisplay}? ${activeCheck.shareUrl}`
-      : `Hey, can you tap this link to verify your social profile? ${activeCheck.shareUrl}`;
+      : `Hey, can you tap this link to confirm it's really you? ${activeCheck.shareUrl}`;
 
     return (
       <section
@@ -513,26 +692,23 @@ export function ChatCheckCard() {
               <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75" />
               <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500" />
             </span>
-            <span>
-              Waiting for{" "}
-              {activeCheck.expectedDisplay
-                ? activeCheck.expectedDisplay
-                : "them"}{" "}
-              to confirm…
-            </span>
+            <span>Waiting for {waitingTarget} to confirm…</span>
           </span>
           <span className="text-[11px] font-mono-code text-neutral-400 dark:text-neutral-500 shrink-0">
             {formatTimeLeft(activeCheck.expiresAt, now)}
           </span>
         </div>
 
+        {activeCheck.shortCode && <SpokenCodeBox code={activeCheck.shortCode} />}
+
         <div className="space-y-1">
           <div className="text-xs font-semibold text-neutral-900 dark:text-white">
-            Send this link in your chat
+            {activeCheck.shortCode ? "Or send the link" : "Send this link"}
           </div>
           <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-            They&apos;ll confirm a social profile they own. This screen updates
-            automatically the moment they confirm.
+            {activeCheck.expectedPublicKey
+              ? "Only the person holding the expected key can confirm. This screen updates automatically the moment they do."
+              : "They'll confirm with their verified profile. This screen updates automatically the moment they do."}
           </p>
         </div>
 
@@ -569,17 +745,17 @@ export function ChatCheckCard() {
     >
       <div className="space-y-1">
         <h2 className="text-sm font-semibold text-neutral-900 dark:text-white">
-          Verify someone in chat
+          Verify someone
         </h2>
         <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-          Send a one-time link. They confirm a social profile they own, and you
-          see the verified result right here.
+          On a call, video chat, or DM? Send a one-time link or read a 6-digit
+          code aloud. Only the real person holding their key can confirm.
         </p>
       </div>
 
       {activeCheck?.status === "expired" && (
         <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
-          Your previous check link expired. Create a fresh one below.
+          Your previous check expired. Create a fresh one below.
         </div>
       )}
 
@@ -600,8 +776,168 @@ export function ChatCheckCard() {
         ) : (
           <Link2 className="w-4 h-4" />
         )}
-        <span>Create verification link</span>
+        <span>Create verification check</span>
       </button>
+
+      <div className="flex items-center justify-between gap-3 flex-wrap pt-1 text-xs text-neutral-500 dark:text-neutral-400">
+        <button
+          type="button"
+          onClick={() => {
+            setPanel((p) => (p === "code" ? "none" : "code"));
+            setCodeError(null);
+          }}
+          className={`inline-flex items-center gap-1 transition-colors cursor-pointer ${
+            panel === "code"
+              ? "text-black dark:text-white font-medium"
+              : "hover:text-black dark:hover:text-white"
+          }`}
+        >
+          <Phone className="w-3 h-3" />
+          <span>Got a code?</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setPanel((p) => (p === "key" ? "none" : "key"));
+            setCreateError(null);
+          }}
+          className={`inline-flex items-center gap-1 transition-colors cursor-pointer ${
+            panel === "key"
+              ? "text-black dark:text-white font-medium"
+              : "hover:text-black dark:hover:text-white"
+          }`}
+        >
+          <KeyRound className="w-3 h-3" />
+          <span>Check a personal key (no social media)</span>
+        </button>
+      </div>
+
+      {panel === "code" && (
+        <form
+          onSubmit={handleLookupCode}
+          className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-[#141414] p-3.5 space-y-2.5 animate-fade-in"
+        >
+          <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
+            Someone on a call read you a 6-digit code? Enter it to prove
+            it&apos;s really you.
+          </p>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              maxLength={7}
+              value={codeInput}
+              onChange={(e) => {
+                setCodeInput(e.target.value.replace(/[^\d\s-]/g, ""));
+                setCodeError(null);
+              }}
+              placeholder="123 456"
+              required
+              className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-white dark:bg-[#0b0b0b] border border-neutral-200 dark:border-neutral-800 font-mono-code text-sm tracking-[0.2em] text-center text-neutral-900 dark:text-neutral-100 placeholder:tracking-normal placeholder:font-sans placeholder:text-xs placeholder:text-neutral-400 focus:outline-none focus:border-black dark:focus:border-white"
+            />
+            <button
+              type="submit"
+              disabled={codeBusy}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-black text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200 text-xs font-medium transition-colors disabled:opacity-60 cursor-pointer shrink-0"
+            >
+              {codeBusy ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <span>Continue</span>
+              )}
+            </button>
+          </div>
+          {codeError && (
+            <p className="text-xs text-rose-600 dark:text-rose-400 leading-snug">
+              {codeError}
+            </p>
+          )}
+        </form>
+      )}
+
+      {panel === "key" && (
+        <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-[#141414] p-3.5 space-y-3 animate-fade-in">
+          <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
+            For family or friends without social media: paste their{" "}
+            <span className="font-mono-code">noauth:pq1:…</span> key once. Only
+            their device or Authenticator app can pass the check.
+          </p>
+
+          {trustedKeys.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="text-[10px] uppercase tracking-wider font-medium text-neutral-400 dark:text-neutral-500">
+                Saved on this device
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {trustedKeys.map((entry) => (
+                  <div
+                    key={entry.publicKey}
+                    className="inline-flex items-center rounded-full border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0b0b0b] text-xs overflow-hidden"
+                  >
+                    <button
+                      type="button"
+                      disabled={creating}
+                      onClick={() => void handleCreate(entry.publicKey)}
+                      className="inline-flex items-center gap-1.5 pl-3 pr-2 py-1.5 font-medium text-neutral-900 dark:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-900 transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      <KeyRound className="w-3 h-3 text-neutral-400" />
+                      <span>{entry.label}</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${entry.label}`}
+                      title={`Remove ${entry.label}`}
+                      onClick={() =>
+                        setTrustedKeys(removeTrustedKey(entry.publicKey))
+                      }
+                      className="px-2 py-1.5 text-neutral-400 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <form onSubmit={handleCreateKeyCheck} className="space-y-2">
+            <input
+              type="text"
+              value={keyInput}
+              onChange={(e) => {
+                setKeyInput(e.target.value);
+                setCreateError(null);
+              }}
+              placeholder="Paste their noauth:pq1:... key"
+              required
+              className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#0b0b0b] border border-neutral-200 dark:border-neutral-800 font-mono-code text-xs text-neutral-900 dark:text-neutral-100 placeholder:font-sans placeholder:text-neutral-400 dark:placeholder:text-neutral-600 focus:outline-none focus:border-black dark:focus:border-white"
+            />
+            <div className="flex gap-2">
+              <input
+                type="text"
+                maxLength={40}
+                value={keyLabelInput}
+                onChange={(e) => setKeyLabelInput(e.target.value)}
+                placeholder="Save name locally (optional, e.g. Mom)"
+                className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-white dark:bg-[#0b0b0b] border border-neutral-200 dark:border-neutral-800 text-xs text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-600 focus:outline-none focus:border-black dark:focus:border-white"
+              />
+              <button
+                type="submit"
+                disabled={creating}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-black text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200 text-xs font-medium transition-colors disabled:opacity-60 cursor-pointer shrink-0"
+              >
+                {creating ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <span>Check key</span>
+                )}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </section>
   );
 }
@@ -658,6 +994,9 @@ export function ChatVerifyPage({
   const [onboardTab, setOnboardTab] = useState<"setup" | "authenticator">(
     "setup",
   );
+  const [backupInput, setBackupInput] = useState("");
+  const [backupError, setBackupError] = useState<string | null>(null);
+  const [showBackupImport, setShowBackupImport] = useState(false);
   const onboardDefaultAppliedRef = useRef<string | null>(null);
 
   const fetchCheck = useCallback(async (id: string, quiet = false) => {
@@ -797,9 +1136,11 @@ export function ChatVerifyPage({
         keypair,
         activeCheck.challenge,
       );
+      const isKeyOnlyCheck = Boolean(activeCheck.expectedPublicKey);
       const profiles = unified?.profiles ?? [];
-      const matchingProfile =
-        activeCheck.expectedPlatform && activeCheck.expectedHandle
+      const matchingProfile = isKeyOnlyCheck
+        ? null
+        : activeCheck.expectedPlatform && activeCheck.expectedHandle
           ? profiles.find(
               (p) =>
                 p.platform === activeCheck.expectedPlatform &&
@@ -827,7 +1168,7 @@ export function ChatVerifyPage({
         error?: string;
       };
       if (!res.ok || !data.ok || !data.check) {
-        setProveError(data.error || "Could not confirm your profile yet.");
+        setProveError(data.error || "Could not confirm your identity yet.");
         return;
       }
       setActiveCheck(data.check);
@@ -842,8 +1183,30 @@ export function ChatVerifyPage({
     }
   };
 
+  const handleImportSecretForKeyCheck = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBackupError(null);
+    try {
+      const imported = await importSecretBackup(backupInput);
+      onKeypairChange(imported);
+      setBackupInput("");
+      setShowBackupImport(false);
+    } catch (err) {
+      setBackupError(
+        err instanceof Error ? err.message : "Could not import secret backup.",
+      );
+    }
+  };
+
   const themeLabel =
     theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
+
+  const isKeyOnlyCheck = Boolean(activeCheck?.expectedPublicKey);
+  const localKeyMatchesExpected = Boolean(
+    keypair &&
+      activeCheck?.expectedPublicKey &&
+      keypair.publicKey === activeCheck.expectedPublicKey,
+  );
 
   const profiles = unified?.profiles ?? [];
   const matchingLocalProfile =
@@ -859,14 +1222,15 @@ export function ChatVerifyPage({
     keypair &&
       activeCheck &&
       activeCheck.status === "pending" &&
-      matchingLocalProfile &&
-      !showLinkAnother,
+      (isKeyOnlyCheck
+        ? localKeyMatchesExpected
+        : Boolean(matchingLocalProfile) && !showLinkAnother),
   );
 
   const requestShareMessage = activeCheck
     ? activeCheck.expectedDisplay
       ? `Hey, can you tap this link to confirm you own ${activeCheck.expectedDisplay}? ${activeCheck.shareUrl}`
-      : `Hey, can you tap this link to verify your social profile? ${activeCheck.shareUrl}`
+      : `Hey, can you tap this link to confirm it's really you? ${activeCheck.shareUrl}`
     : "";
 
   return (
@@ -990,7 +1354,7 @@ export function ChatVerifyPage({
             <div className="space-y-5 animate-fade-in">
               <div className="space-y-1.5">
                 <p className="text-xs font-medium uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
-                  Profile verification ·{" "}
+                  Identity check ·{" "}
                   {formatTimeLeft(activeCheck.expiresAt, now)}
                 </p>
                 <h1 className="text-2xl font-semibold tracking-tight text-[#0a0a0a] dark:text-white leading-snug">
@@ -999,15 +1363,33 @@ export function ChatVerifyPage({
                       ? `Confirm you own ${activeCheck.expectedDisplay} for ${activeCheck.context}`
                       : `Confirm you own ${activeCheck.expectedDisplay}`
                     : activeCheck.context
-                      ? `Confirm your social profile for ${activeCheck.context}`
-                      : "Confirm your social profile"}
+                      ? `Confirm it's really you for ${activeCheck.context}`
+                      : "Confirm it's really you"}
                 </h1>
                 <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                  {activeCheck.context
-                    ? `${activeCheck.context} will see the profile you confirm.`
-                    : "The person who sent you this link will see the profile you confirm."}
+                  {isKeyOnlyCheck
+                    ? "The person who sent this check expects a specific NoAuth key. Only the device or Authenticator holding that key can confirm."
+                    : activeCheck.context
+                      ? `${activeCheck.context} will see the profile you confirm.`
+                      : "The person who sent this check will see the profile you confirm."}
                 </p>
               </div>
+
+              {activeCheck.expectedPublicKey && (
+                <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-[#141414] px-4 py-3 flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-full bg-white dark:bg-[#1c1c1c] border border-neutral-200 dark:border-neutral-700 flex items-center justify-center shrink-0">
+                    <KeyRound className="w-4 h-4 text-neutral-900 dark:text-neutral-100" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                      Expected NoAuth key
+                    </div>
+                    <div className="font-mono-code text-xs font-medium text-neutral-900 dark:text-white truncate">
+                      {formatShortKeyTag(activeCheck.expectedPublicKey)}
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {activeCheck.expectedPlatform && activeCheck.expectedDisplay && (
                 <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-[#141414] px-4 py-3 flex items-center justify-between gap-3">
@@ -1046,6 +1428,97 @@ export function ChatVerifyPage({
                   <Loader2 className="w-4 h-4 animate-spin" />
                   <span>Preparing secure verification…</span>
                 </div>
+              ) : isKeyOnlyCheck ? (
+                localKeyMatchesExpected ? (
+                  <section className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-5 space-y-4">
+                    <div className="flex items-center gap-2 text-xs text-neutral-600 dark:text-neutral-300">
+                      <BadgeCheck className="w-4 h-4 text-sky-500 shrink-0" />
+                      <span>This device holds the expected key.</span>
+                    </div>
+
+                    {proveError && (
+                      <p className="text-xs text-rose-600 dark:text-rose-400 leading-relaxed">
+                        {proveError}
+                      </p>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={proving}
+                      onClick={handleProveRequest}
+                      className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-full bg-black text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200 text-sm font-medium transition-colors disabled:opacity-60 cursor-pointer"
+                    >
+                      {proving ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <ShieldCheck className="w-4 h-4" />
+                      )}
+                      <span>Yes, confirm it&apos;s really me</span>
+                    </button>
+                  </section>
+                ) : (
+                  <section className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-5 space-y-4">
+                    <div className="rounded-xl bg-neutral-50 dark:bg-[#161616] border border-neutral-200/80 dark:border-neutral-800 px-3 py-2.5 text-xs text-neutral-600 dark:text-neutral-300 leading-relaxed">
+                      This browser holds a different key. Open this check on the
+                      device where you set up NoAuth, or unlock your key below
+                      with your Authenticator app.
+                    </div>
+
+                    <AuthenticatorUnlockForm
+                      initialPublicKey={activeCheck.expectedPublicKey ?? undefined}
+                      onUnlocked={({
+                        keypair: unlockedKp,
+                        unified: unlockedUnified,
+                      }) => {
+                        onKeypairChange(unlockedKp);
+                        onUnifiedChange(unlockedUnified);
+                      }}
+                    />
+
+                    <div className="pt-2 border-t border-neutral-100 dark:border-neutral-800/80 space-y-2.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowBackupImport((v) => !v);
+                          setBackupError(null);
+                        }}
+                        className="text-xs text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white underline underline-offset-2 cursor-pointer"
+                      >
+                        Or paste secret key backup
+                      </button>
+
+                      {showBackupImport && (
+                        <form
+                          onSubmit={handleImportSecretForKeyCheck}
+                          className="space-y-2 animate-fade-in"
+                        >
+                          <div className="flex gap-2">
+                            <input
+                              type="password"
+                              value={backupInput}
+                              onChange={(e) => setBackupInput(e.target.value)}
+                              placeholder="Paste noauth_pq_sk:..."
+                              required
+                              className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-white dark:bg-[#0b0b0b] border border-neutral-200 dark:border-neutral-800 font-mono-code text-xs text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-600 focus:outline-none focus:border-black dark:focus:border-white"
+                            />
+                            <button
+                              type="submit"
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-black text-white dark:bg-white dark:text-[#0a0a0a] text-xs font-medium cursor-pointer shrink-0"
+                            >
+                              <Upload className="w-3 h-3" />
+                              <span>Import</span>
+                            </button>
+                          </div>
+                          {backupError && (
+                            <p className="text-xs text-rose-600 dark:text-rose-400">
+                              {backupError}
+                            </p>
+                          )}
+                        </form>
+                      )}
+                    </div>
+                  </section>
+                )
               ) : canConfirmNow && matchingLocalProfile ? (
                 <section className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-5 space-y-4">
                   {!activeCheck.expectedPlatform && profiles.length > 1 ? (
@@ -1112,7 +1585,9 @@ export function ChatVerifyPage({
                       <ShieldCheck className="w-4 h-4" />
                     )}
                     <span>
-                      Yes, confirm I own {matchingLocalProfile.display}
+                      {activeCheck.expectedDisplay
+                        ? `Yes, confirm I own ${matchingLocalProfile.display}`
+                        : `Yes, confirm it's me (${matchingLocalProfile.display})`}
                     </span>
                   </button>
 
@@ -1282,9 +1757,13 @@ export function ChatVerifyPage({
                     </span>
                   </div>
 
+                  {activeCheck.shortCode && (
+                    <SpokenCodeBox code={activeCheck.shortCode} />
+                  )}
+
                   <div className="space-y-1">
                     <div className="text-xs font-semibold text-neutral-900 dark:text-white">
-                      Send this link in your chat
+                      {activeCheck.shortCode ? "Or send the link" : "Send this link"}
                     </div>
                     <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
                       {activeCheck.expectedDisplay ? (
@@ -1296,7 +1775,7 @@ export function ChatVerifyPage({
                           can pass this check.
                         </>
                       ) : (
-                        "They'll confirm a social profile they own."
+                        "They'll confirm with their verified profile."
                       )}{" "}
                       This screen updates automatically the moment they confirm.
                     </p>
@@ -1361,8 +1840,7 @@ export function ChatVerifyPage({
       </main>
 
       <footer className="w-full max-w-md mx-auto px-5 pb-6 text-[11px] text-neutral-400 dark:text-neutral-500 text-center">
-        No accounts or passwords · Verified directly against real social
-        profiles
+        No accounts or passwords · Verified with post-quantum cryptography
       </footer>
     </div>
   );

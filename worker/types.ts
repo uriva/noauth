@@ -106,8 +106,10 @@ export interface ChatVerificationRow {
   id: string;
   mode: ChatVerificationMode;
   status: "pending" | "verified";
+  short_code?: string | null;
   expected_platform: Platform | null;
   expected_handle: string | null;
+  expected_public_key?: string | null;
   context: string | null;
   challenge: string;
   verified_public_key: string | null;
@@ -126,10 +128,12 @@ export interface PublicChatVerification {
   mode: ChatVerificationMode;
   status: ChatVerificationStatus;
   shareUrl: string;
+  shortCode: string | null;
   expectedPlatform: Platform | null;
   expectedHandle: string | null;
   expectedDisplay: string | null;
   expectedUrl: string | null;
+  expectedPublicKey: string | null;
   context: string | null;
   challenge: string;
   profileAlreadyOnNoAuth: boolean;

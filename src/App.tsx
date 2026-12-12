@@ -127,7 +127,7 @@ export function App() {
         ? `Sign in to ${appName} — NoAuth`
         : "Sign in with NoAuth";
     } else if (!/^\/v\/[A-Za-z0-9_-]{6,32}\/?$/.test(pathname)) {
-      document.title = "NoAuth — Prove social profile ownership";
+      document.title = "NoAuth — Prove it's really you";
     }
   }, [pathname]);
 
@@ -447,12 +447,13 @@ export function App() {
         {/* Crisp Hero */}
         <section className="space-y-4">
           <h1 className="text-4xl sm:text-5xl font-semibold tracking-tight leading-[1.08] text-[#0a0a0a] dark:text-white">
-            Prove social profile ownership
+            Prove it&apos;s really you
           </h1>
           <p className="text-base text-neutral-500 dark:text-neutral-400 leading-relaxed max-w-lg">
-            Add one short tag to your Instagram, X, Facebook, or LinkedIn bio.
-            Then sign in to apps, or prove in a chat that the profile is
-            really yours. Free and open source.
+            Verify someone live on a call, video chat, or DM — even against AI
+            voice cloning and deepfakes. Or add one short tag to your social bio
+            to prove profile ownership and sign in everywhere. Free and open
+            source.
           </p>
 
           <div>
@@ -502,18 +503,18 @@ export function App() {
                   {[
                     {
                       step: "01",
-                      title: "Add the tag",
-                      body: "Copy your tag into your bio on Instagram, X, Facebook, or LinkedIn.",
+                      title: "Set up your key",
+                      body: "Link an Instagram, X, Facebook, or LinkedIn profile with a short tag — or share your personal key directly with family and friends.",
                     },
                     {
                       step: "02",
                       title: "Back it up",
-                      body: "Scan a code with your Authenticator app, so you can sign in from any device.",
+                      body: "Scan a code with your Authenticator app so you can prove it's you from any phone or browser.",
                     },
                     {
                       step: "03",
-                      title: "Sign in or confirm in chat",
-                      body: "Apps check you in one step, or confirm a one-time check link someone sends you in chat.",
+                      title: "Confirm in seconds",
+                      body: "Tap a one-time link or enter a 6-digit code read aloud on a call, or sign in to apps in one click.",
                     },
                   ].map((item) => (
                     <div
@@ -577,20 +578,25 @@ export function App() {
             )}
 
             {openInfo === "use-cases" && (
-              <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-2.5 animate-fade-in">
+              <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5 animate-fade-in">
                 {[
                   {
                     step: "01",
-                    title: "Spot chat impersonators",
-                    body: "Talking to someone on WhatsApp or DMs? Create a one-time verification link below to confirm they really own the X, Instagram, Facebook, or LinkedIn profile they claim.",
+                    title: "Beat voice cloning & deepfakes",
+                    body: "AI can clone a voice from seconds of audio or deepfake a video call. Send a one-time link or read a 6-digit code aloud on the call — only the real person holding their key can pass.",
                   },
                   {
                     step: "02",
+                    title: "Spot chat impersonators",
+                    body: "Talking to someone on WhatsApp or DMs? Create a one-time check below to confirm they really own the X, Instagram, Facebook, or LinkedIn profile they claim.",
+                  },
+                  {
+                    step: "03",
                     title: "Stop freemium abuse",
                     body: "Give users free quota without getting abused by fake or disposable emails. Tying sign-in to real social accounts stops throwaway farming without requiring credit cards.",
                   },
                   {
-                    step: "03",
+                    step: "04",
                     title: "Social verification",
                     body: "Let users prove they own an Instagram, X, Facebook, or LinkedIn handle without OAuth apps, API approvals, or platform lock-in.",
                   },
@@ -615,8 +621,10 @@ export function App() {
           </div>
         </section>
 
-        {/* Verify someone in chat */}
-        <ChatCheckCard />
+        {/* Verify someone on a call or in chat */}
+        <ChatCheckCard
+          onOpenCheck={(id) => navigate(`/v/${encodeURIComponent(id)}`)}
+        />
 
         {/* Setup */}
         <section
@@ -634,8 +642,8 @@ export function App() {
                 Set up your identity
               </h2>
               <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                Link your profiles, then back them up with your Authenticator
-                app.
+                Link your social profiles, or back up your personal key with
+                your Authenticator app so you can prove it&apos;s you anywhere.
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">

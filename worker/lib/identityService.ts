@@ -1170,6 +1170,24 @@ const generateChatVerificationId = (): string => {
   return base64UrlEncode(bytes);
 };
 
+// Uniform 6-digit spoken code (000000–999999) for live voice/video calls.
+const generateShortCode = (): string => {
+  const limit = Math.floor(0x1_0000_0000 / 1_000_000) * 1_000_000;
+  const buf = new Uint32Array(1);
+  while (true) {
+    crypto.getRandomValues(buf);
+    if (buf[0] < limit) {
+      return String(buf[0] % 1_000_000).padStart(6, "0");
+    }
+  }
+};
+
+export const normalizeShortCode = (raw: string | null | undefined): string | null => {
+  if (!raw) return null;
+  const cleaned = raw.replace(/[\s-]+/g, "").trim();
+  return /^\d{6}$/.test(cleaned) ? cleaned : null;
+};
+
 export const sanitizeChatContext = (
   raw: string | null | undefined,
 ): string | null => {
@@ -1182,14 +1200,18 @@ export const buildChatRequestChallenge = (params: {
   id: string;
   platform: Platform | null;
   handle: string | null;
+  expectedPublicKey?: string | null;
   context: string | null;
   issuedAt: number;
 }): string => {
-  const lines = [
-    "NoAuth chat verification",
-    `id: ${params.id}`,
-    `profile: ${params.platform && params.handle ? `${params.platform}:${params.handle}` : "any"}`,
-  ];
+  const lines = ["NoAuth chat verification", `id: ${params.id}`];
+  if (params.platform && params.handle) {
+    lines.push(`profile: ${params.platform}:${params.handle}`);
+  } else if (params.expectedPublicKey) {
+    lines.push(`key: ${params.expectedPublicKey}`);
+  } else {
+    lines.push("profile: any");
+  }
   if (params.context) {
     lines.push(`requester: ${params.context}`);
   }
@@ -1230,19 +1252,30 @@ const lookupExpectedProfileHints = async (
   db: D1Database,
   platform: Platform | null,
   handle: string | null,
+  expectedPublicKey?: string | null,
 ): Promise<{ alreadyOnNoAuth: boolean; hasAuthenticator: boolean }> => {
-  if (!platform || !handle) {
-    return { alreadyOnNoAuth: false, hasAuthenticator: false };
+  if (platform && handle) {
+    const existing = await db
+      .prepare(`SELECT * FROM identities WHERE platform = ? AND handle = ?`)
+      .bind(platform, handle)
+      .first<IdentityRow>();
+    if (!existing) {
+      return { alreadyOnNoAuth: false, hasAuthenticator: false };
+    }
+    const vault = await loadVaultByPublicKey(db, existing.public_key);
+    return { alreadyOnNoAuth: true, hasAuthenticator: Boolean(vault) };
   }
-  const existing = await db
-    .prepare(`SELECT * FROM identities WHERE platform = ? AND handle = ?`)
-    .bind(platform, handle)
-    .first<IdentityRow>();
-  if (!existing) {
-    return { alreadyOnNoAuth: false, hasAuthenticator: false };
+  if (expectedPublicKey) {
+    const [vault, rows] = await Promise.all([
+      loadVaultByPublicKey(db, expectedPublicKey),
+      loadRowsByPublicKey(db, expectedPublicKey),
+    ]);
+    return {
+      alreadyOnNoAuth: Boolean(vault) || rows.length > 0,
+      hasAuthenticator: Boolean(vault),
+    };
   }
-  const vault = await loadVaultByPublicKey(db, existing.public_key);
-  return { alreadyOnNoAuth: true, hasAuthenticator: Boolean(vault) };
+  return { alreadyOnNoAuth: false, hasAuthenticator: false };
 };
 
 const chatRowToPublic = (
@@ -1277,6 +1310,7 @@ const chatRowToPublic = (
     mode: row.mode,
     status: effectiveStatus,
     shareUrl: `${origin}/v/${row.id}`,
+    shortCode: effectiveStatus === "pending" ? (row.short_code ?? null) : null,
     expectedPlatform: row.expected_platform,
     expectedHandle: row.expected_handle,
     expectedDisplay:
@@ -1287,6 +1321,7 @@ const chatRowToPublic = (
       row.expected_platform && row.expected_handle
         ? buildProfileUrl(row.expected_platform, row.expected_handle)
         : null,
+    expectedPublicKey: row.expected_public_key ?? null,
     context: row.context,
     challenge: row.challenge,
     profileAlreadyOnNoAuth: hints.alreadyOnNoAuth,
@@ -1312,11 +1347,31 @@ const chatRowToPublic = (
   };
 };
 
+const allocateUniqueShortCode = async (
+  db: D1Database,
+  now: number,
+): Promise<string> => {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const candidate = generateShortCode();
+    const existing = await db
+      .prepare(
+        `SELECT id FROM chat_verifications
+         WHERE short_code = ? AND mode = 'request' AND status = 'pending' AND expires_at > ?
+         LIMIT 1`,
+      )
+      .bind(candidate, now)
+      .first<{ id: string }>();
+    if (!existing) return candidate;
+  }
+  return generateShortCode();
+};
+
 export const createChatVerificationRequest = async (
   db: D1Database,
   params: {
     platform?: Platform;
     handle?: string;
+    expectedPublicKey?: string;
     context?: string;
     origin: string;
   },
@@ -1326,6 +1381,7 @@ export const createChatVerificationRequest = async (
 > => {
   let expectedPlatform: Platform | null = null;
   let expectedHandle: string | null = null;
+  let expectedPublicKey: string | null = null;
 
   if (params.handle && params.handle.trim()) {
     if (!params.platform) {
@@ -1342,14 +1398,28 @@ export const createChatVerificationRequest = async (
     expectedHandle = check.value;
   }
 
+  if (params.expectedPublicKey && params.expectedPublicKey.trim()) {
+    const normalizedExpected = normalizePublicKeyInput(params.expectedPublicKey);
+    if (!normalizedExpected) {
+      return {
+        ok: false,
+        error:
+          "Invalid NoAuth key. Paste their noauth:pq1:... tag or 43-character key.",
+      };
+    }
+    expectedPublicKey = normalizedExpected;
+  }
+
   const context = sanitizeChatContext(params.context);
   const now = Date.now();
   const expiresAt = now + CHAT_REQUEST_TTL_MS;
   const id = generateChatVerificationId();
+  const shortCode = await allocateUniqueShortCode(db, now);
   const challenge = buildChatRequestChallenge({
     id,
     platform: expectedPlatform,
     handle: expectedHandle,
+    expectedPublicKey,
     context,
     issuedAt: now,
   });
@@ -1357,15 +1427,17 @@ export const createChatVerificationRequest = async (
   await db
     .prepare(
       `INSERT INTO chat_verifications (
-         id, mode, status, expected_platform, expected_handle, context, challenge,
+         id, mode, status, short_code, expected_platform, expected_handle, expected_public_key, context, challenge,
          verified_public_key, verified_algorithm, verified_platform, verified_handle,
          verified_profiles_json, signature, created_at, expires_at, verified_at
-       ) VALUES (?, 'request', 'pending', ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, NULL)`,
+       ) VALUES (?, 'request', 'pending', ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, NULL)`,
     )
     .bind(
       id,
+      shortCode,
       expectedPlatform,
       expectedHandle,
+      expectedPublicKey,
       context,
       challenge,
       now,
@@ -1377,8 +1449,10 @@ export const createChatVerificationRequest = async (
     id,
     mode: "request",
     status: "pending",
+    short_code: shortCode,
     expected_platform: expectedPlatform,
     expected_handle: expectedHandle,
+    expected_public_key: expectedPublicKey,
     context,
     challenge,
     verified_public_key: null,
@@ -1396,11 +1470,48 @@ export const createChatVerificationRequest = async (
     db,
     expectedPlatform,
     expectedHandle,
+    expectedPublicKey,
   );
   return {
     ok: true,
     check: chatRowToPublic(row, params.origin, hints, now),
   };
+};
+
+export const getChatVerificationIdByShortCode = async (
+  db: D1Database,
+  params: { code: string },
+): Promise<
+  | { ok: true; id: string }
+  | { ok: false; error: string; status: 400 | 404 }
+> => {
+  const code = normalizeShortCode(params.code);
+  if (!code) {
+    return {
+      ok: false,
+      error: "Enter the 6-digit verification code.",
+      status: 400,
+    };
+  }
+
+  const row = await db
+    .prepare(
+      `SELECT id, expires_at FROM chat_verifications
+       WHERE short_code = ? AND mode = 'request' AND status = 'pending'
+       ORDER BY created_at DESC LIMIT 1`,
+    )
+    .bind(code)
+    .first<{ id: string; expires_at: number }>();
+
+  if (!row || Date.now() > row.expires_at) {
+    return {
+      ok: false,
+      error: "Code not found or expired. Ask them for a fresh code.",
+      status: 404,
+    };
+  }
+
+  return { ok: true, id: row.id };
 };
 
 export const getChatVerificationById = async (
@@ -1432,6 +1543,7 @@ export const getChatVerificationById = async (
     db,
     row.expected_platform,
     row.expected_handle,
+    row.expected_public_key,
   );
   return {
     ok: true,
@@ -1524,11 +1636,23 @@ export const proveChatVerificationRequest = async (
     };
   }
 
-  let verifiedPlatform: Platform;
-  let verifiedHandle: string;
+  let verifiedPlatform: Platform | null;
+  let verifiedHandle: string | null;
   let linkedProfiles: PublicLinkedProfile[];
 
-  if (row.expected_platform && row.expected_handle) {
+  if (row.expected_public_key) {
+    if (normalizedKey !== row.expected_public_key) {
+      return {
+        ok: false,
+        error:
+          "This device's key doesn't match the person being verified. Unlock your key with your Authenticator app or import your backup on this device.",
+        status: 400,
+      };
+    }
+    verifiedPlatform = null;
+    verifiedHandle = null;
+    linkedProfiles = [];
+  } else if (row.expected_platform && row.expected_handle) {
     const resolved = await resolveIdentity(db, {
       platform: row.expected_platform,
       rawHandle: row.expected_handle,
@@ -1594,6 +1718,7 @@ export const proveChatVerificationRequest = async (
     .prepare(
       `UPDATE chat_verifications
        SET status = 'verified',
+           short_code = NULL,
            verified_public_key = ?,
            verified_algorithm = ?,
            verified_platform = ?,
@@ -1618,6 +1743,7 @@ export const proveChatVerificationRequest = async (
   const updated: ChatVerificationRow = {
     ...row,
     status: "verified",
+    short_code: null,
     verified_public_key: normalizedKey,
     verified_algorithm: algorithm,
     verified_platform: verifiedPlatform,

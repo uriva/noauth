@@ -22,7 +22,8 @@ Free forever. Getting an API key requires only an email, used solely for API cha
 
 ## Use cases
 
-- Verify who you are talking to on WhatsApp or in DMs: https://noauth.uriv.me/verify lets anyone check that a person really owns the Instagram, X, Facebook, or LinkedIn profile they claim, via a one-time verification link.
+- Beat voice cloning & deepfakes ("just prove you are you"): On a phone call, video call, or DM, create a one-time check at https://noauth.uriv.me and either send the link or read the 6-digit code aloud on the call. Works via a linked social profile OR directly against a saved personal `noauth:pq1:...` key (no social media required).
+- Verify who you are talking to on WhatsApp or in DMs: https://noauth.uriv.me lets anyone check that a person really owns the Instagram, X, Facebook, or LinkedIn profile they claim, via a one-time verification link.
 - Let users prove they own a social profile without OAuth gatekeepers, paid API tiers, or centralized login providers.
 - Give a free tier or quota tied to a real social profile instead of disposable emails, without credit cards or phone numbers.
 - Portable, passwordless sign-in across apps with one post-quantum key linked to one or more social handles.

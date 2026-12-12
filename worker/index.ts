@@ -8,6 +8,7 @@ import {
   createChatVerificationRequest,
   enrollAuthenticatorVault,
   getChatVerificationById,
+  getChatVerificationIdByShortCode,
   loadRowsByPublicKey,
   loadVaultByPublicKey,
   proveChatVerificationRequest,
@@ -578,6 +579,7 @@ export const createApp = (options?: {
       .json<{
         platform?: string;
         handle?: string;
+        expectedPublicKey?: string;
         context?: string;
       }>()
       .catch(() => null);
@@ -601,6 +603,7 @@ export const createApp = (options?: {
     const result = await createChatVerificationRequest(c.env.DB, {
       platform,
       handle: body?.handle,
+      expectedPublicKey: body?.expectedPublicKey,
       context: body?.context,
       origin: getOrigin(c),
     });
@@ -609,6 +612,15 @@ export const createApp = (options?: {
       return c.json(result, 400);
     }
     return c.json(result, 201);
+  });
+
+  app.get("/api/web/checks/code/:code", async (c) => {
+    const code = c.req.param("code") ?? "";
+    const result = await getChatVerificationIdByShortCode(c.env.DB, { code });
+    if (!result.ok) {
+      return c.json({ ok: false, error: result.error }, result.status);
+    }
+    return c.json(result);
   });
 
   app.post("/api/web/checks/proof", async (c) => {

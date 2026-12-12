@@ -389,6 +389,14 @@ export function VerifyFlow({
           {bioTag}
         </div>
 
+        {!compact && (
+          <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
+            Put this in a social bio/post so anyone can verify you — or share it
+            directly with family &amp; friends to verify you without social
+            media.
+          </p>
+        )}
+
         <div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-neutral-500 dark:text-neutral-400">
           <button
             type="button"
@@ -445,7 +453,9 @@ export function VerifyFlow({
       {/* Step 2: Verified profiles + add profile from any network */}
       <div className="space-y-3">
         <div className="text-[11px] uppercase tracking-wider font-medium text-neutral-500 dark:text-neutral-400">
-          Step 2 · Verify your profiles
+          {compact
+            ? "Step 2 · Verify your profiles"
+            : "Step 2 · Verify a social profile (optional for direct key checks)"}
         </div>
 
         {!compact && linkedProfiles.length > 0 && (
