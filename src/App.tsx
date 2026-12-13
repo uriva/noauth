@@ -8,6 +8,7 @@ import {
   Github,
   Loader2,
   Moon,
+  Play,
   Plus,
   ShieldCheck,
   Smartphone,
@@ -27,6 +28,7 @@ import { getAuthEntryIntent } from "./lib/intent";
 import { AuthenticatorUnlockForm } from "./components/AuthenticatorPanel";
 import { ChatCheckCard, ChatVerifyPage } from "./components/ChatVerifyPage";
 import { DocsPage } from "./components/DocsPage";
+import { ExplainerVideoCard } from "./components/ExplainerVideoCard";
 import {
   PlatformIcon,
   type UnifiedIdentity,
@@ -73,7 +75,9 @@ export function App() {
   const [pathname, setPathname] = useState<string>(() =>
     typeof window !== "undefined" ? window.location.pathname : "/",
   );
-  const [openInfo, setOpenInfo] = useState<"how" | "use-cases" | null>(null);
+  const [openInfo, setOpenInfo] = useState<"video" | "how" | "use-cases" | null>(
+    null,
+  );
   const [setupOpen, setSetupOpen] = useState(false);
   const [keypair, setKeypair] = useState<StoredPQKeypair | null>(null);
   const [keyError, setKeyError] = useState<string | null>(null);
@@ -457,12 +461,37 @@ export function App() {
           </p>
 
           <div>
-            <div className="flex items-center gap-4">
+            <div className="flex items-center flex-wrap gap-4">
+              <button
+                type="button"
+                onClick={() =>
+                  setOpenInfo((v) => (v === "video" ? null : "video"))
+                }
+                aria-expanded={openInfo === "video"}
+                className={`inline-flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                  openInfo === "video"
+                    ? "text-black dark:text-white"
+                    : "text-neutral-700 hover:text-black dark:text-neutral-200 dark:hover:text-white"
+                }`}
+              >
+                <Play className="w-3 h-3 fill-current" />
+                <span>Watch explainer</span>
+                <span className="font-mono-code text-[10px] text-neutral-400 dark:text-neutral-500">
+                  1:06
+                </span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform ${
+                    openInfo === "video" ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+
               <button
                 type="button"
                 onClick={() =>
                   setOpenInfo((v) => (v === "how" ? null : "how"))
                 }
+                aria-expanded={openInfo === "how"}
                 className={`inline-flex items-center gap-1 text-xs font-medium transition-colors cursor-pointer ${
                   openInfo === "how"
                     ? "text-black dark:text-white"
@@ -482,6 +511,7 @@ export function App() {
                 onClick={() =>
                   setOpenInfo((v) => (v === "use-cases" ? null : "use-cases"))
                 }
+                aria-expanded={openInfo === "use-cases"}
                 className={`inline-flex items-center gap-1 text-xs font-medium transition-colors cursor-pointer ${
                   openInfo === "use-cases"
                     ? "text-black dark:text-white"
@@ -496,6 +526,8 @@ export function App() {
                 />
               </button>
             </div>
+
+            {openInfo === "video" && <ExplainerVideoCard />}
 
             {openInfo === "how" && (
               <div className="mt-3 space-y-2.5 animate-fade-in">
