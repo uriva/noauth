@@ -1,6 +1,7 @@
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 
-const STORAGE_KEY = "noauth-pq-keypair-v2";
+const STORAGE_KEY = "noauth-identity-v3";
+const LEGACY_STORAGE_KEY = "noauth-pq-keypair-v2";
 const TRANSFER_HASH_PREFIX = "import=";
 const ENCRYPTED_BACKUP_PREFIX = "noauth_pq_enc1:";
 const TRANSFER_PBKDF2_ITERATIONS = 600_000;
@@ -524,6 +525,8 @@ export const resolveSigningKeypair = async (
 
 export const loadStoredIdentity = (): ActiveIdentity | null => {
   try {
+    // Purge legacy pre-PRF plaintext keys automatically on load.
+    window.localStorage.removeItem(LEGACY_STORAGE_KEY);
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Record<string, unknown>;
@@ -586,6 +589,7 @@ export const loadStoredIdentity = (): ActiveIdentity | null => {
 
 export const saveStoredIdentity = (identity: ActiveIdentity): void => {
   try {
+    window.localStorage.removeItem(LEGACY_STORAGE_KEY);
     if (isPasskeyIdentity(identity)) {
       // Strictly persist public metadata only — never write private seeds.
       const publicOnly: PasskeyPQIdentity = {
@@ -611,6 +615,7 @@ export const saveStoredIdentity = (identity: ActiveIdentity): void => {
 
 export const clearStoredIdentity = (): void => {
   try {
+    window.localStorage.removeItem(LEGACY_STORAGE_KEY);
     window.localStorage.removeItem(STORAGE_KEY);
   } catch {
     // ignore storage errors

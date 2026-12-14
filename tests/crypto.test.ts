@@ -309,12 +309,17 @@ describe("Post-Quantum Hybrid (ML-DSA-65 + Ed25519) & Local Encrypted Transfer c
     });
 
     try {
+      // 0. Legacy pre-PRF plaintext key is automatically purged on load
+      storageMap.set("noauth-pq-keypair-v2", '{"legacy":"secret"}');
+      expect(loadStoredIdentity()).toBeNull();
+      expect(storageMap.has("noauth-pq-keypair-v2")).toBe(false);
+
       // 1. Direct create() with prf.results.first stores public-only metadata
       createMode = "eval";
       const created = await createPasskeyIdentity();
       expect(isPasskeyIdentity(created)).toBe(true);
 
-      const rawStored = storageMap.get("noauth-pq-keypair-v2");
+      const rawStored = storageMap.get("noauth-identity-v3");
       expect(rawStored).toBeDefined();
       expect(rawStored).not.toContain("ed25519PrivateSeed");
       expect(rawStored).not.toContain("mlDsa65Seed");
