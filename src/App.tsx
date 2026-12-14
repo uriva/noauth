@@ -377,7 +377,11 @@ export function App() {
         </div>
       </header>
 
-      <main className="w-full max-w-xl mx-auto flex-1 px-6 py-10 space-y-8">
+      <main
+        className={`w-full max-w-xl mx-auto flex-1 px-6 py-10 space-y-8 ${
+          isDocsRoute ? "" : "flex flex-col justify-center sm:pb-20"
+        }`}
+      >
         {pendingEncryptedPayload && (
           <form
             onSubmit={handleDecryptTransfer}
