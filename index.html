@@ -4,19 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
-    <script>
-      (function () {
-        try {
-          var saved = localStorage.getItem("noauth-theme");
-          var prefersDark =
-            window.matchMedia &&
-            window.matchMedia("(prefers-color-scheme: dark)").matches;
-          var isDark = saved === "dark" || (saved !== "light" && prefersDark);
-          document.documentElement.classList.toggle("dark", isDark);
-          document.documentElement.style.colorScheme = isDark ? "dark" : "light";
-        } catch (e) {}
-      })();
-    </script>
+    <script src="/theme-init.js"></script>
     <title>NoAuth — Prove it's really you</title>
     <link rel="canonical" href="https://noauth.uriv.me/" />
     <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />

@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   Copy,
+  Fingerprint,
   KeyRound,
   Loader2,
   Plus,
@@ -13,12 +14,17 @@ import {
   Trash2,
 } from "lucide-react";
 import {
+  createPasskeyIdentity,
   formatBioTag,
   formatSecretBackup,
   generatePQKeypair,
+  isPasskeyIdentity,
+  isWebAuthnSupported,
+  resolveSigningKeypair,
   saveStoredKeypair,
-  signMessageWithKeypair,
-  type StoredPQKeypair,
+  signMessageWithIdentity,
+  unlockPasskeyIdentity,
+  type ActiveIdentity,
 } from "../lib/clientCrypto";
 import { DeviceTransferPanel, KeyImportForm } from "./DeviceTransferPanel";
 import {
@@ -72,9 +78,9 @@ export function VerifyFlow({
   initialPlatform,
   initialHandle,
 }: {
-  keypair: StoredPQKeypair;
+  keypair: ActiveIdentity;
   unified: UnifiedIdentity | null;
-  onKeypairChange: (kp: StoredPQKeypair) => void;
+  onKeypairChange: (kp: ActiveIdentity) => void;
   onUnifiedChange: (next: UnifiedIdentity) => void;
   onRefreshUnified?: (publicKey: string) => void;
   compact?: boolean;
@@ -97,9 +103,13 @@ export function VerifyFlow({
   // Progressive disclosure drawers
   const [drawer, setDrawer] = useState<"none" | "transfer" | "backup">("none");
   const [copiedSecret, setCopiedSecret] = useState(false);
+  const [keyBusy, setKeyBusy] = useState<string | null>(null);
   const [keyError, setKeyError] = useState<string | null>(null);
   const [unlinkingKey, setUnlinkingKey] = useState<string | null>(null);
   const [unlinkError, setUnlinkError] = useState<string | null>(null);
+
+  const passkeyBacked = isPasskeyIdentity(keypair);
+  const webAuthnAvailable = isWebAuthnSupported();
 
   const postOnly = platform ? isPostOnlyPlatform(platform) : false;
   const currentTask = platform ? tasks[platform] : undefined;
@@ -154,27 +164,73 @@ export function VerifyFlow({
   };
 
   const copySecretKey = async () => {
+    setKeyError(null);
+    setKeyBusy("copy");
     try {
-      await navigator.clipboard.writeText(formatSecretBackup(keypair));
+      const concrete = await resolveSigningKeypair(keypair);
+      await navigator.clipboard.writeText(formatSecretBackup(concrete));
       setCopiedSecret(true);
       window.setTimeout(() => setCopiedSecret(false), 2000);
-    } catch {
-      // ignore
+    } catch (err) {
+      setKeyError(
+        err instanceof Error ? err.message : "Could not unlock secret backup.",
+      );
+    } finally {
+      setKeyBusy(null);
+    }
+  };
+
+  const handleCreatePasskey = async () => {
+    setKeyError(null);
+    setKeyBusy("create-passkey");
+    try {
+      const fresh = await createPasskeyIdentity();
+      onKeypairChange(fresh);
+      setDrawer("none");
+      setGlobalNotice(
+        "Created a passkey-backed post-quantum identity (zero secrets stored in browser).",
+      );
+    } catch (err) {
+      setKeyError(
+        err instanceof Error ? err.message : "Could not create passkey.",
+      );
+    } finally {
+      setKeyBusy(null);
+    }
+  };
+
+  const handleUnlockPasskey = async () => {
+    setKeyError(null);
+    setKeyBusy("unlock-passkey");
+    try {
+      const restored = await unlockPasskeyIdentity();
+      onKeypairChange(restored);
+      setDrawer("none");
+      setGlobalNotice("Unlocked passkey-backed post-quantum identity.");
+    } catch (err) {
+      setKeyError(
+        err instanceof Error ? err.message : "Could not unlock passkey.",
+      );
+    } finally {
+      setKeyBusy(null);
     }
   };
 
   const handleRotateKey = async () => {
     setKeyError(null);
+    setKeyBusy("rotate");
     try {
       const fresh = await generatePQKeypair();
       saveStoredKeypair(fresh);
       onKeypairChange(fresh);
       setDrawer("none");
-      setGlobalNotice("Generated a fresh post-quantum keypair locally.");
+      setGlobalNotice("Generated a fresh browser-local post-quantum keypair.");
     } catch (err) {
       setKeyError(
         err instanceof Error ? err.message : "Could not generate keypair.",
       );
+    } finally {
+      setKeyBusy(null);
     }
   };
 
@@ -287,7 +343,7 @@ export function VerifyFlow({
     try {
       const timestamp = Date.now();
       const message = `noauth:unlink:${p}:${h}:${timestamp}`;
-      const signature = await signMessageWithKeypair(keypair, message);
+      const signature = await signMessageWithIdentity(keypair, message);
 
       const res = await fetch("/api/web/unlink", {
         method: "DELETE",
@@ -359,11 +415,32 @@ export function VerifyFlow({
         </div>
 
         {!compact && (
-          <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
-            Put this in a social bio/post so anyone can verify you — or share it
-            directly with family &amp; friends to verify you without social
-            media.
-          </p>
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
+              Put this in a social bio/post so anyone can verify you — or share
+              it directly with family &amp; friends.
+            </p>
+            {passkeyBacked ? (
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                <Fingerprint className="w-3 h-3" />
+                <span>Passkey PRF · zero secrets at rest</span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 text-[11px] text-neutral-500 dark:text-neutral-400">
+                <span>Browser-only key</span>
+                {webAuthnAvailable && (
+                  <button
+                    type="button"
+                    disabled={keyBusy !== null}
+                    onClick={handleCreatePasskey}
+                    className="underline underline-offset-2 text-neutral-700 hover:text-black dark:text-neutral-200 dark:hover:text-white cursor-pointer"
+                  >
+                    Switch to passkey
+                  </button>
+                )}
+              </span>
+            )}
+          </div>
         )}
       </div>
 
@@ -568,10 +645,13 @@ export function VerifyFlow({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                disabled={keyBusy !== null}
                 onClick={copySecretKey}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-neutral-300 dark:border-neutral-700 hover:border-black dark:hover:border-white text-xs font-medium transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-neutral-300 dark:border-neutral-700 hover:border-black dark:hover:border-white text-xs font-medium transition-colors disabled:opacity-60 cursor-pointer"
               >
-                {copiedSecret ? (
+                {keyBusy === "copy" ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : copiedSecret ? (
                   <>
                     <Check className="w-3.5 h-3.5 text-emerald-500" />
                     <span>Secret copied</span>
@@ -579,17 +659,56 @@ export function VerifyFlow({
                 ) : (
                   <>
                     <Copy className="w-3.5 h-3.5" />
-                    <span>Copy secret backup</span>
+                    <span>
+                      {passkeyBacked
+                        ? "Unlock & copy secret backup"
+                        : "Copy secret backup"}
+                    </span>
                   </>
                 )}
               </button>
+              {webAuthnAvailable && (
+                <>
+                  <button
+                    type="button"
+                    disabled={keyBusy !== null}
+                    onClick={handleUnlockPasskey}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-600 hover:text-black dark:text-neutral-300 dark:hover:text-white text-xs font-medium transition-colors disabled:opacity-60 cursor-pointer"
+                  >
+                    {keyBusy === "unlock-passkey" ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Fingerprint className="w-3.5 h-3.5" />
+                    )}
+                    <span>Switch passkey</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={keyBusy !== null}
+                    onClick={handleCreatePasskey}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-500 hover:text-black dark:hover:text-white text-xs font-medium transition-colors disabled:opacity-60 cursor-pointer"
+                  >
+                    {keyBusy === "create-passkey" ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    )}
+                    <span>New passkey</span>
+                  </button>
+                </>
+              )}
               <button
                 type="button"
+                disabled={keyBusy !== null}
                 onClick={handleRotateKey}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-500 hover:text-black dark:hover:text-white text-xs font-medium transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-500 hover:text-black dark:hover:text-white text-xs font-medium transition-colors disabled:opacity-60 cursor-pointer"
               >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>New keypair</span>
+                {keyBusy === "rotate" ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5" />
+                )}
+                <span>New browser key</span>
               </button>
             </div>
 

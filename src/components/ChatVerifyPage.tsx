@@ -21,9 +21,10 @@ import {
   X,
 } from "lucide-react";
 import {
-  signMessageWithKeypair,
-  type StoredPQKeypair,
+  signMessageWithIdentity,
+  type ActiveIdentity,
 } from "../lib/clientCrypto";
+import { IdentityUnlockCard } from "./IdentityUnlockCard";
 import {
   findTrustedKeyLabel,
   formatShortKeyTag,
@@ -953,9 +954,9 @@ export function ChatVerifyPage({
   theme: Theme;
   onToggleTheme: () => void;
   checkIdFromRoute: string | null;
-  keypair: StoredPQKeypair | null;
+  keypair: ActiveIdentity | null;
   unified: UnifiedIdentity | null;
-  onKeypairChange: (kp: StoredPQKeypair) => void;
+  onKeypairChange: (kp: ActiveIdentity) => void;
   onUnifiedChange: (next: UnifiedIdentity) => void;
   onRefreshUnified: (publicKey: string) => void;
   onNavigateHome: () => void;
@@ -1113,7 +1114,7 @@ export function ChatVerifyPage({
     setProveError(null);
     setProving(true);
     try {
-      const signature = await signMessageWithKeypair(
+      const signature = await signMessageWithIdentity(
         keypair,
         activeCheck.challenge,
       );
@@ -1390,10 +1391,21 @@ export function ChatVerifyPage({
               )}
 
               {!keypair ? (
-                <div className="flex items-center justify-center py-10 gap-2 text-xs text-neutral-400">
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Preparing secure verification…</span>
-                </div>
+                <section className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-5 space-y-4">
+                  <IdentityUnlockCard
+                    compact
+                    preferUnlock
+                    onReady={onKeypairChange}
+                  />
+                  <details className="pt-2 border-t border-neutral-100 dark:border-neutral-800/80">
+                    <summary className="text-xs font-medium text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white cursor-pointer">
+                      Or import an encrypted transfer link / backup
+                    </summary>
+                    <div className="mt-2.5">
+                      <KeyImportForm onImported={onKeypairChange} />
+                    </div>
+                  </details>
+                </section>
               ) : isKeyOnlyCheck ? (
                 localKeyMatchesExpected ? (
                   <section className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-5 space-y-4">
@@ -1425,17 +1437,24 @@ export function ChatVerifyPage({
                 ) : (
                   <section className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-5 space-y-4">
                     <div className="rounded-xl bg-neutral-50 dark:bg-[#161616] border border-neutral-200/80 dark:border-neutral-800 px-3 py-2.5 text-xs text-neutral-600 dark:text-neutral-300 leading-relaxed">
-                      This browser holds a different key. Open this check on the
-                      device where you set up NoAuth, scan its encrypted
-                      transfer QR, or paste your encrypted transfer link /
-                      backup below.
+                      This browser holds a different key. Unlock your synced
+                      passkey below, or import an encrypted transfer link /
+                      backup.
                     </div>
 
-                    <KeyImportForm
-                      onImported={(imported) => {
-                        onKeypairChange(imported);
-                      }}
+                    <IdentityUnlockCard
+                      compact
+                      preferUnlock
+                      onReady={onKeypairChange}
                     />
+
+                    <div className="pt-2 border-t border-neutral-100 dark:border-neutral-800/80">
+                      <KeyImportForm
+                        onImported={(imported) => {
+                          onKeypairChange(imported);
+                        }}
+                      />
+                    </div>
                   </section>
                 )
               ) : canConfirmNow && matchingLocalProfile ? (

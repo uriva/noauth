@@ -643,6 +643,13 @@ export const createApp = (options?: {
     const headers = new Headers(assetRes.headers);
     headers.set("content-type", "text/html; charset=utf-8");
     headers.set("cache-control", cacheControl);
+    headers.set(
+      "content-security-policy",
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'",
+    );
+    headers.set("x-content-type-options", "nosniff");
+    headers.set("x-frame-options", "DENY");
+    headers.set("referrer-policy", "strict-origin-when-cross-origin");
     headers.delete("content-length");
     headers.delete("etag");
     return new Response(c.req.method === "HEAD" ? null : html, {

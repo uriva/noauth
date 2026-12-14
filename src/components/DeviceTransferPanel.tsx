@@ -1,14 +1,26 @@
 import { useEffect, useState } from "react";
 import QRCode from "qrcode";
-import { Check, Copy, Loader2, Lock, RefreshCw, Smartphone, Upload } from "lucide-react";
+import {
+  Check,
+  Copy,
+  Fingerprint,
+  Loader2,
+  Lock,
+  RefreshCw,
+  Smartphone,
+  Upload,
+} from "lucide-react";
 import {
   buildEncryptedTransferUrl,
   decryptSecretBackup,
   generateTransferPassphrase,
   importSecretBackup,
   isEncryptedSecretBackup,
+  isPasskeyIdentity,
   MIN_TRANSFER_PASSPHRASE_LENGTH,
+  resolveSigningKeypair,
   saveStoredKeypair,
+  type ActiveIdentity,
   type StoredPQKeypair,
 } from "../lib/clientCrypto";
 
@@ -16,12 +28,16 @@ import {
  * Generates an AES-256-GCM encrypted QR transfer link strictly locally in the
  * browser. The ciphertext sits in the URL fragment (#import=noauth_pq_enc1:...)
  * so neither the plaintext key nor the passphrase ever touches the server.
+ *
+ * For passkey-backed identities, the user explicitly unlocks via biometrics
+ * before deriving and encrypting the ephemeral keypair.
  */
 export function DeviceTransferPanel({
   keypair,
 }: {
-  keypair: StoredPQKeypair;
+  keypair: ActiveIdentity;
 }) {
+  const passkeyBacked = isPasskeyIdentity(keypair);
   const [passphrase, setPassphrase] = useState<string>(() =>
     generateTransferPassphrase(),
   );
@@ -40,7 +56,30 @@ export function DeviceTransferPanel({
   const trimmedPass = passphrase.trim();
   const isPassValid = trimmedPass.length >= MIN_TRANSFER_PASSPHRASE_LENGTH;
 
+  const generateQrFromKeypair = async (
+    concreteKeypair: StoredPQKeypair,
+    pass: string,
+  ): Promise<{ url: string; svg: string }> => {
+    const url = await buildEncryptedTransferUrl(origin, concreteKeypair, pass);
+    const svg = await QRCode.toString(url, {
+      type: "svg",
+      margin: 1,
+      width: 212,
+      errorCorrectionLevel: "L",
+      color: { dark: "#0a0a0a", light: "#ffffff" },
+    });
+    return { url, svg };
+  };
+
+  // Browser-local keys auto-generate the encrypted QR; passkey-backed keys
+  // wait for an explicit biometric unlock click.
   useEffect(() => {
+    if (passkeyBacked) {
+      setTransferUrl("");
+      setQrSvg("");
+      setError(null);
+      return;
+    }
     if (!isPassValid) {
       setTransferUrl("");
       setQrSvg("");
@@ -57,19 +96,10 @@ export function DeviceTransferPanel({
     const timer = window.setTimeout(() => {
       void (async () => {
         try {
-          const url = await buildEncryptedTransferUrl(
-            origin,
+          const { url, svg } = await generateQrFromKeypair(
             keypair,
             trimmedPass,
           );
-          if (cancelled) return;
-          const svg = await QRCode.toString(url, {
-            type: "svg",
-            margin: 1,
-            width: 212,
-            errorCorrectionLevel: "L",
-            color: { dark: "#0a0a0a", light: "#ffffff" },
-          });
           if (cancelled) return;
           setTransferUrl(url);
           setQrSvg(svg);
@@ -93,7 +123,34 @@ export function DeviceTransferPanel({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [origin, keypair, trimmedPass, isPassValid]);
+  }, [origin, keypair, passkeyBacked, trimmedPass, isPassValid]);
+
+  const handleUnlockAndGenerateQr = async () => {
+    if (!isPassValid) {
+      setError(
+        `Enter at least ${MIN_TRANSFER_PASSPHRASE_LENGTH} characters for the transfer passphrase.`,
+      );
+      return;
+    }
+    setEncrypting(true);
+    setError(null);
+    try {
+      const concrete = await resolveSigningKeypair(keypair);
+      const { url, svg } = await generateQrFromKeypair(concrete, trimmedPass);
+      setTransferUrl(url);
+      setQrSvg(svg);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Could not unlock passkey to encrypt transfer QR.",
+      );
+      setTransferUrl("");
+      setQrSvg("");
+    } finally {
+      setEncrypting(false);
+    }
+  };
 
   const copyTransferLink = async () => {
     if (!transferUrl) return;
@@ -125,9 +182,9 @@ export function DeviceTransferPanel({
           <span>Transfer key to another device (encrypted QR)</span>
         </div>
         <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-          Created locally in your browser. Your key is encrypted with
-          AES-256-GCM (PBKDF2-SHA-256) inside the QR fragment and never sent to
-          the server.
+          {passkeyBacked
+            ? "Passkeys sync automatically via iCloud Keychain or Google Password Manager. Use encrypted QR transfer to copy your key to a different OS, browser without PRF, or self-hosted instance."
+            : "Created locally in your browser. Your key is encrypted with AES-256-GCM (PBKDF2-SHA-256) inside the QR fragment and never sent to the server."}
         </p>
       </div>
 
@@ -157,7 +214,13 @@ export function DeviceTransferPanel({
             </button>
             <button
               type="button"
-              onClick={() => setPassphrase(generateTransferPassphrase())}
+              onClick={() => {
+                setPassphrase(generateTransferPassphrase());
+                if (passkeyBacked) {
+                  setTransferUrl("");
+                  setQrSvg("");
+                }
+              }}
               className="inline-flex items-center gap-1 font-medium text-neutral-700 hover:text-black dark:text-neutral-300 dark:hover:text-white cursor-pointer"
             >
               <RefreshCw className="w-3 h-3" />
@@ -168,7 +231,13 @@ export function DeviceTransferPanel({
         <input
           type="text"
           value={passphrase}
-          onChange={(e) => setPassphrase(e.target.value)}
+          onChange={(e) => {
+            setPassphrase(e.target.value);
+            if (passkeyBacked) {
+              setTransferUrl("");
+              setQrSvg("");
+            }
+          }}
           spellCheck={false}
           autoCapitalize="none"
           placeholder="At least 8 characters"
@@ -176,57 +245,75 @@ export function DeviceTransferPanel({
         />
       </div>
 
+      {passkeyBacked && !qrSvg && (
+        <button
+          type="button"
+          disabled={encrypting || !isPassValid}
+          onClick={handleUnlockAndGenerateQr}
+          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-black text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200 text-xs font-medium transition-colors disabled:opacity-60 cursor-pointer"
+        >
+          {encrypting ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          ) : (
+            <Fingerprint className="w-3.5 h-3.5" />
+          )}
+          <span>Unlock with passkey to generate encrypted QR</span>
+        </button>
+      )}
+
       {error && (
         <p className="text-xs text-rose-600 dark:text-rose-400 leading-snug">
           {error}
         </p>
       )}
 
-      <div className="flex flex-col sm:flex-row items-center gap-4">
-        <div className="w-[212px] h-[212px] rounded-2xl bg-white p-2 border border-neutral-200 shrink-0 flex items-center justify-center overflow-hidden">
-          {encrypting ? (
-            <Loader2 className="w-5 h-5 animate-spin text-neutral-400" />
-          ) : qrSvg ? (
-            <div
-              className="w-full h-full"
-              dangerouslySetInnerHTML={{ __html: qrSvg }}
-            />
-          ) : (
-            <span className="text-[11px] text-neutral-400 text-center px-3">
-              Set a passphrase above to generate the encrypted QR
-            </span>
-          )}
-        </div>
-
-        <div className="flex-1 w-full space-y-2.5 min-w-0">
-          <ol className="text-[11px] text-neutral-600 dark:text-neutral-300 space-y-1.5 list-decimal pl-4 leading-relaxed">
-            <li>Scan this QR with your other device&apos;s camera.</li>
-            <li>Enter the passphrase above to decrypt the key locally.</li>
-          </ol>
-          <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
-            The QR holds ciphertext only — without the passphrase, scanning it
-            reveals nothing.
-          </p>
-          <button
-            type="button"
-            disabled={!transferUrl || encrypting}
-            onClick={copyTransferLink}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-neutral-300 dark:border-neutral-700 hover:border-black dark:hover:border-white text-xs font-medium transition-colors disabled:opacity-50 cursor-pointer"
-          >
-            {copiedLink ? (
-              <>
-                <Check className="w-3.5 h-3.5 text-emerald-500" />
-                <span>Encrypted link copied</span>
-              </>
+      {(!passkeyBacked || qrSvg) && (
+        <div className="flex flex-col sm:flex-row items-center gap-4">
+          <div className="w-[212px] h-[212px] rounded-2xl bg-white p-2 border border-neutral-200 shrink-0 flex items-center justify-center overflow-hidden">
+            {encrypting ? (
+              <Loader2 className="w-5 h-5 animate-spin text-neutral-400" />
+            ) : qrSvg ? (
+              <div
+                className="w-full h-full"
+                dangerouslySetInnerHTML={{ __html: qrSvg }}
+              />
             ) : (
-              <>
-                <Copy className="w-3.5 h-3.5" />
-                <span>Copy encrypted link</span>
-              </>
+              <span className="text-[11px] text-neutral-400 text-center px-3">
+                Set a passphrase above to generate the encrypted QR
+              </span>
             )}
-          </button>
+          </div>
+
+          <div className="flex-1 w-full space-y-2.5 min-w-0">
+            <ol className="text-[11px] text-neutral-600 dark:text-neutral-300 space-y-1.5 list-decimal pl-4 leading-relaxed">
+              <li>Scan this QR with your other device&apos;s camera.</li>
+              <li>Enter the passphrase above to decrypt the key locally.</li>
+            </ol>
+            <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
+              The QR holds ciphertext only — without the passphrase, scanning it
+              reveals nothing.
+            </p>
+            <button
+              type="button"
+              disabled={!transferUrl || encrypting}
+              onClick={copyTransferLink}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-neutral-300 dark:border-neutral-700 hover:border-black dark:hover:border-white text-xs font-medium transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              {copiedLink ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                  <span>Encrypted link copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Copy encrypted link</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

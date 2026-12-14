@@ -20,10 +20,10 @@ import {
   decryptSecretBackup,
   extractImportPayloadFromHash,
   isEncryptedSecretBackup,
-  loadOrCreateKeypair,
-  loadStoredKeypair,
+  loadStoredIdentity,
   saveStoredKeypair,
-  signMessageWithKeypair,
+  signMessageWithIdentity,
+  type ActiveIdentity,
   type StoredPQKeypair,
 } from "./lib/clientCrypto";
 import { getAuthEntryIntent } from "./lib/intent";
@@ -31,6 +31,7 @@ import { KeyImportForm } from "./components/DeviceTransferPanel";
 import { ChatCheckCard, ChatVerifyPage } from "./components/ChatVerifyPage";
 import { DocsPage } from "./components/DocsPage";
 import { ExplainerVideoCard } from "./components/ExplainerVideoCard";
+import { IdentityUnlockCard } from "./components/IdentityUnlockCard";
 import {
   PlatformIcon,
   type UnifiedIdentity,
@@ -81,8 +82,9 @@ export function App() {
     null,
   );
   const [setupOpen, setSetupOpen] = useState(false);
-  const [keypair, setKeypair] = useState<StoredPQKeypair | null>(null);
-  const [keyError, setKeyError] = useState<string | null>(null);
+  const [keypair, setKeypair] = useState<ActiveIdentity | null>(() =>
+    typeof window !== "undefined" ? loadStoredIdentity() : null,
+  );
   const [unified, setUnified] = useState<UnifiedIdentity | null>(null);
   const [transferNotice, setTransferNotice] = useState<string | null>(null);
   const [transferError, setTransferError] = useState<string | null>(null);
@@ -144,7 +146,7 @@ export function App() {
 
   const applyIncomingKeypair = useCallback(
     async (incoming: StoredPQKeypair) => {
-      const existingKp = loadStoredKeypair();
+      const existingKp = loadStoredIdentity();
       if (existingKp && existingKp.publicKey === incoming.publicKey) {
         setTransferError(null);
         setTransferNotice("This account is already active on this device.");
@@ -202,8 +204,6 @@ export function App() {
   };
 
   useEffect(() => {
-    let cancelled = false;
-
     const captureIncomingHashImport = () => {
       if (typeof window === "undefined") return;
       const payload = extractImportPayloadFromHash(window.location.hash);
@@ -229,26 +229,9 @@ export function App() {
       setPendingEncryptedPayload(payload);
     };
 
-    const boot = async () => {
-      captureIncomingHashImport();
-      try {
-        const kp = await loadOrCreateKeypair();
-        if (!cancelled) setKeypair(kp);
-      } catch (err) {
-        if (!cancelled) {
-          setKeyError(
-            err instanceof Error
-              ? err.message
-              : "Your browser does not support Web Crypto Ed25519 yet.",
-          );
-        }
-      }
-    };
-
-    void boot();
+    captureIncomingHashImport();
     window.addEventListener("hashchange", captureIncomingHashImport);
     return () => {
-      cancelled = true;
       window.removeEventListener("hashchange", captureIncomingHashImport);
     };
   }, []);
@@ -610,8 +593,8 @@ export function App() {
                     },
                     {
                       step: "02",
-                      title: "Keep it local",
-                      body: "Your private key stays on your device and never touches the server. Move it to another device with a locally encrypted QR code.",
+                      title: "Passkey-protected",
+                      body: "Your private key is derived on demand from your passkey (WebAuthn PRF) — nothing secret is stored in browser storage, and it syncs across your devices.",
                     },
                     {
                       step: "03",
@@ -650,10 +633,12 @@ export function App() {
                       <span className="font-mono-code">noauth:pq1:…</span>
                     </li>
                     <li>
-                      Local-only keys: private keys stay in your browser and
-                      never touch the server. Cross-device transfer creates an
-                      AES-256-GCM (PBKDF2-SHA-256) encrypted QR locally inside
-                      the URL fragment.
+                      Passkey-gated keys (WebAuthn PRF): your ML-DSA-65 +
+                      Ed25519 seeds are derived in memory via HKDF on Face ID /
+                      Touch ID / security key and wiped right after signing — no
+                      plaintext private key is stored in localStorage.
+                      Cross-ecosystem transfer uses a locally AES-256-GCM
+                      (PBKDF2-SHA-256) encrypted QR inside the URL fragment.
                     </li>
                     <li>
                       Developers: free API key by email.{" "}
@@ -746,8 +731,8 @@ export function App() {
                 Set up your identity
               </h2>
               <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                Link your social profiles, or transfer your local key to another
-                device with an encrypted QR code.
+                Create or unlock your passkey-backed post-quantum identity and
+                link your social profiles.
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -766,14 +751,27 @@ export function App() {
 
           {setupOpen && (
             <div className="px-5 pb-5 space-y-4 animate-fade-in">
-              {keyError ? (
-                <div className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 p-3 text-xs text-rose-700 dark:text-rose-300">
-                  {keyError}
-                </div>
-              ) : !keypair ? (
-                <div className="flex items-center justify-center py-10 gap-2 text-xs text-neutral-400">
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Getting your tag ready…</span>
+              {!keypair ? (
+                <div className="space-y-3">
+                  <IdentityUnlockCard
+                    onReady={(id) => {
+                      setKeypair(id);
+                      setUnified(null);
+                    }}
+                  />
+                  <details className="rounded-xl border border-neutral-200/80 dark:border-neutral-800 px-3.5 py-2.5">
+                    <summary className="text-xs font-medium text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white cursor-pointer">
+                      Or import an encrypted transfer link / secret backup
+                    </summary>
+                    <div className="mt-2.5">
+                      <KeyImportForm
+                        onImported={(imported) => {
+                          setKeypair(imported);
+                          setUnified(null);
+                        }}
+                      />
+                    </div>
+                  </details>
                 </div>
               ) : (
                 <VerifyFlow
@@ -835,9 +833,9 @@ function AuthSection({
   onNavigateHome,
   onNavigateVerify,
 }: {
-  keypair: StoredPQKeypair | null;
+  keypair: ActiveIdentity | null;
   unified: UnifiedIdentity | null;
-  onKeypairChange: (kp: StoredPQKeypair) => void;
+  onKeypairChange: (kp: ActiveIdentity) => void;
   onUnifiedChange: (next: UnifiedIdentity) => void;
   onRefreshUnified: (publicKey: string) => void;
   onNavigateHome: () => void;
@@ -894,7 +892,7 @@ function AuthSection({
     setError(null);
     setSigning(true);
     try {
-      const signature = await signMessageWithKeypair(keypair, challenge);
+      const signature = await signMessageWithIdentity(keypair, challenge);
       const payload = {
         type: "noauth:auth",
         ok: true,
@@ -991,9 +989,45 @@ function AuthSection({
             </div>
           </div>
         ) : !keypair ? (
-          <div className="flex flex-col items-center justify-center py-16 gap-3 text-neutral-400">
-            <Loader2 className="w-5 h-5 animate-spin" />
-            <span className="text-xs">Loading…</span>
+          <div className="space-y-5 animate-fade-in">
+            <div className="space-y-1.5">
+              <h1 className="text-2xl font-semibold tracking-tight text-[#0a0a0a] dark:text-white">
+                {hasExplicitApp
+                  ? `${appName} wants to verify your identity`
+                  : "Prove who you are"}
+              </h1>
+              {redirectUrl && (
+                <p className="text-xs font-mono-code text-neutral-500 dark:text-neutral-400">
+                  → {redirectUrl.host}
+                </p>
+              )}
+              {!hasAppRequest && (
+                <button
+                  type="button"
+                  onClick={() => setIntent("choose")}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-neutral-500 hover:text-black dark:hover:text-white cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Other options</span>
+                </button>
+              )}
+            </div>
+
+            <section className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-5 space-y-4">
+              <IdentityUnlockCard
+                compact
+                preferUnlock
+                onReady={onKeypairChange}
+              />
+              <details className="pt-2 border-t border-neutral-100 dark:border-neutral-800/80">
+                <summary className="text-xs font-medium text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white cursor-pointer">
+                  Or import an encrypted transfer link / backup
+                </summary>
+                <div className="mt-2.5">
+                  <KeyImportForm onImported={onKeypairChange} />
+                </div>
+              </details>
+            </section>
           </div>
         ) : signedResult ? (
           <section className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-5 space-y-4">
