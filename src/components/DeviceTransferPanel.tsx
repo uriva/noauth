@@ -42,7 +42,7 @@ export function DeviceTransferPanel({
     generateTransferPassphrase(),
   );
   const [transferUrl, setTransferUrl] = useState<string>("");
-  const [qrSvg, setQrSvg] = useState<string>("");
+  const [qrDataUrl, setQrDataUrl] = useState<string>("");
   const [encrypting, setEncrypting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
@@ -59,16 +59,16 @@ export function DeviceTransferPanel({
   const generateQrFromKeypair = async (
     concreteKeypair: StoredPQKeypair,
     pass: string,
-  ): Promise<{ url: string; svg: string }> => {
+  ): Promise<{ url: string; dataUrl: string }> => {
     const url = await buildEncryptedTransferUrl(origin, concreteKeypair, pass);
     const svg = await QRCode.toString(url, {
       type: "svg",
-      margin: 1,
-      width: 212,
+      margin: 4,
       errorCorrectionLevel: "L",
-      color: { dark: "#0a0a0a", light: "#ffffff" },
+      color: { dark: "#000000", light: "#ffffff" },
     });
-    return { url, svg };
+    const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+    return { url, dataUrl };
   };
 
   // Browser-local keys auto-generate the encrypted QR; passkey-backed keys
@@ -76,13 +76,13 @@ export function DeviceTransferPanel({
   useEffect(() => {
     if (passkeyBacked) {
       setTransferUrl("");
-      setQrSvg("");
+      setQrDataUrl("");
       setError(null);
       return;
     }
     if (!isPassValid) {
       setTransferUrl("");
-      setQrSvg("");
+      setQrDataUrl("");
       setError(
         `Enter at least ${MIN_TRANSFER_PASSPHRASE_LENGTH} characters for the transfer passphrase.`,
       );
@@ -96,13 +96,13 @@ export function DeviceTransferPanel({
     const timer = window.setTimeout(() => {
       void (async () => {
         try {
-          const { url, svg } = await generateQrFromKeypair(
+          const { url, dataUrl } = await generateQrFromKeypair(
             keypair,
             trimmedPass,
           );
           if (cancelled) return;
           setTransferUrl(url);
-          setQrSvg(svg);
+          setQrDataUrl(dataUrl);
         } catch (err) {
           if (!cancelled) {
             setError(
@@ -111,7 +111,7 @@ export function DeviceTransferPanel({
                 : "Could not encrypt transfer QR.",
             );
             setTransferUrl("");
-            setQrSvg("");
+            setQrDataUrl("");
           }
         } finally {
           if (!cancelled) setEncrypting(false);
@@ -136,9 +136,12 @@ export function DeviceTransferPanel({
     setError(null);
     try {
       const concrete = await resolveSigningKeypair(keypair);
-      const { url, svg } = await generateQrFromKeypair(concrete, trimmedPass);
+      const { url, dataUrl } = await generateQrFromKeypair(
+        concrete,
+        trimmedPass,
+      );
       setTransferUrl(url);
-      setQrSvg(svg);
+      setQrDataUrl(dataUrl);
     } catch (err) {
       setError(
         err instanceof Error
@@ -146,7 +149,7 @@ export function DeviceTransferPanel({
           : "Could not unlock passkey to encrypt transfer QR.",
       );
       setTransferUrl("");
-      setQrSvg("");
+      setQrDataUrl("");
     } finally {
       setEncrypting(false);
     }
@@ -218,7 +221,7 @@ export function DeviceTransferPanel({
                 setPassphrase(generateTransferPassphrase());
                 if (passkeyBacked) {
                   setTransferUrl("");
-                  setQrSvg("");
+                  setQrDataUrl("");
                 }
               }}
               className="inline-flex items-center gap-1 font-medium text-neutral-700 hover:text-black dark:text-neutral-300 dark:hover:text-white cursor-pointer"
@@ -235,7 +238,7 @@ export function DeviceTransferPanel({
             setPassphrase(e.target.value);
             if (passkeyBacked) {
               setTransferUrl("");
-              setQrSvg("");
+              setQrDataUrl("");
             }
           }}
           spellCheck={false}
@@ -245,7 +248,7 @@ export function DeviceTransferPanel({
         />
       </div>
 
-      {passkeyBacked && !qrSvg && (
+      {passkeyBacked && !qrDataUrl && (
         <button
           type="button"
           disabled={encrypting || !isPassValid}
@@ -267,15 +270,16 @@ export function DeviceTransferPanel({
         </p>
       )}
 
-      {(!passkeyBacked || qrSvg) && (
+      {(!passkeyBacked || qrDataUrl) && (
         <div className="flex flex-col sm:flex-row items-center gap-4">
-          <div className="w-[212px] h-[212px] rounded-2xl bg-white p-2 border border-neutral-200 shrink-0 flex items-center justify-center overflow-hidden">
+          <div className="w-60 h-60 max-w-full aspect-square rounded-2xl bg-white p-2 border border-neutral-200 shrink-0 flex items-center justify-center overflow-hidden">
             {encrypting ? (
               <Loader2 className="w-5 h-5 animate-spin text-neutral-400" />
-            ) : qrSvg ? (
-              <div
-                className="w-full h-full"
-                dangerouslySetInnerHTML={{ __html: qrSvg }}
+            ) : qrDataUrl ? (
+              <img
+                src={qrDataUrl}
+                alt="Encrypted device transfer QR code"
+                className="w-full h-full block object-contain"
               />
             ) : (
               <span className="text-[11px] text-neutral-400 text-center px-3">
