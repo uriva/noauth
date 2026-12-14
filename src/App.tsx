@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   ArrowLeft,
+  ArrowRight,
   BadgeCheck,
   Check,
   ChevronDown,
@@ -81,9 +82,12 @@ export function App() {
   const [openInfo, setOpenInfo] = useState<"video" | "how" | "use-cases" | null>(
     null,
   );
-  const [setupOpen, setSetupOpen] = useState(() => {
-    if (typeof window === "undefined") return false;
-    return new URLSearchParams(window.location.search).get("setup") === "1";
+  const [homeView, setHomeView] = useState<"choose" | "prove" | "check">(() => {
+    if (typeof window === "undefined") return "choose";
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("setup") === "1") return "prove";
+    if (params.get("c")) return "check";
+    return "choose";
   });
   const [keypair, setKeypair] = useState<ActiveIdentity | null>(() =>
     typeof window !== "undefined" ? loadStoredIdentity() : null,
@@ -179,8 +183,9 @@ export function App() {
       saveStoredKeypair(incoming);
       setKeypair(incoming);
       setUnified(null);
+      setHomeView("prove");
       setTransferError(null);
-      setTransferNotice("Account decrypted and copied to this device.");
+      setTransferNotice("Account copied to this device.");
     },
     [],
   );
@@ -236,14 +241,6 @@ export function App() {
     };
 
     captureIncomingHashImport();
-    if (
-      typeof window !== "undefined" &&
-      new URLSearchParams(window.location.search).get("setup") === "1"
-    ) {
-      window.setTimeout(() => {
-        document.getElementById("setup")?.scrollIntoView({ behavior: "smooth" });
-      }, 100);
-    }
     window.addEventListener("hashchange", captureIncomingHashImport);
     return () => {
       window.removeEventListener("hashchange", captureIncomingHashImport);
@@ -323,6 +320,7 @@ export function App() {
           href="/"
           onClick={(e) => {
             e.preventDefault();
+            setHomeView("choose");
             navigate("/");
           }}
           className="inline-flex items-center gap-2"
@@ -526,12 +524,6 @@ export function App() {
           <h1 className="text-4xl sm:text-5xl font-semibold tracking-tight leading-[1.08] text-[#0a0a0a] dark:text-white">
             Prove it&apos;s really you
           </h1>
-          <p className="text-base text-neutral-500 dark:text-neutral-400 leading-relaxed max-w-lg">
-            Verify someone live on a call, video chat, or DM — even against AI
-            voice cloning and deepfakes. Or add one short tag to your social bio
-            to prove profile ownership and sign in everywhere. Free and open
-            source.
-          </p>
 
           <div>
             <div className="flex items-center flex-wrap gap-4">
@@ -730,62 +722,84 @@ export function App() {
           </div>
         </section>
 
-        {/* Verify someone on a call or in chat */}
-        <ChatCheckCard
-          onOpenCheck={(id) => navigate(`/v/${encodeURIComponent(id)}`)}
-        />
-
-        {/* Setup */}
-        <section
-          id="setup"
-          className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] animate-fade-in"
-        >
-          <button
-            type="button"
-            onClick={() => setSetupOpen((v) => !v)}
-            aria-expanded={setupOpen}
-            className="w-full flex items-center justify-between gap-3 p-5 text-left cursor-pointer group"
-          >
-            <div className="space-y-1.5 min-w-0">
-              <h2 className="text-sm font-semibold text-neutral-900 dark:text-white">
-                {unified && unified.profiles.length > 0
-                  ? "Your verified identity"
-                  : "Set up your identity"}
-              </h2>
-              {unified && unified.profiles.length > 0 ? (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {unified.profiles.map((p) => (
-                    <span
-                      key={`${p.platform}:${p.handle}`}
-                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-xs font-medium text-emerald-700 dark:text-emerald-400"
-                    >
-                      <PlatformIcon
-                        platform={p.platform}
-                        className="w-3 h-3 shrink-0"
-                      />
-                      <span>{p.display}</span>
-                      <BadgeCheck className="w-3 h-3 shrink-0" />
-                    </span>
-                  ))}
+        {homeView === "choose" ? (
+          <section className="space-y-3 animate-fade-in">
+            <button
+              type="button"
+              onClick={() => setHomeView("prove")}
+              className="w-full text-left rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-6 hover:border-black dark:hover:border-white transition-colors cursor-pointer group"
+            >
+              <div className="flex items-center justify-between gap-4">
+                <div className="space-y-2.5 min-w-0">
+                  <div className="flex items-center gap-3 text-lg sm:text-xl font-semibold text-neutral-900 dark:text-white">
+                    <ShieldCheck className="w-6 h-6 shrink-0" />
+                    <span>Prove your identity</span>
+                  </div>
+                  {unified && unified.profiles.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {unified.profiles.map((p) => (
+                        <span
+                          key={`${p.platform}:${p.handle}`}
+                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-sm font-medium text-emerald-700 dark:text-emerald-400"
+                        >
+                          <PlatformIcon
+                            platform={p.platform}
+                            className="w-3.5 h-3.5 shrink-0"
+                          />
+                          <span>{p.display}</span>
+                          <BadgeCheck className="w-3.5 h-3.5 shrink-0" />
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              ) : (
-                <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                  Takes 30 seconds — link a social profile so people can verify
-                  it&apos;s really you.
-                </p>
-              )}
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <ChevronDown
-                className={`w-4 h-4 text-neutral-400 group-hover:text-black dark:group-hover:text-white transition-transform ${
-                  setupOpen ? "rotate-180" : ""
-                }`}
-              />
-            </div>
-          </button>
+                <ArrowRight className="w-5 h-5 text-neutral-400 group-hover:text-black dark:group-hover:text-white transition-colors shrink-0" />
+              </div>
+            </button>
 
-          {setupOpen && (
-            <div className="px-5 pb-5 space-y-4 animate-fade-in">
+            <button
+              type="button"
+              onClick={() => setHomeView("check")}
+              className="w-full text-left rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-6 hover:border-black dark:hover:border-white transition-colors cursor-pointer group"
+            >
+              <div className="flex items-center justify-between gap-4">
+                <div className="flex items-center gap-3 text-lg sm:text-xl font-semibold text-neutral-900 dark:text-white">
+                  <UserCheck className="w-6 h-6 shrink-0" />
+                  <span>Check someone else</span>
+                </div>
+                <ArrowRight className="w-5 h-5 text-neutral-400 group-hover:text-black dark:group-hover:text-white transition-colors shrink-0" />
+              </div>
+            </button>
+          </section>
+        ) : homeView === "check" ? (
+          <div className="space-y-4 animate-fade-in">
+            <button
+              type="button"
+              onClick={() => setHomeView("choose")}
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Back</span>
+            </button>
+            <ChatCheckCard
+              onOpenCheck={(id) => navigate(`/v/${encodeURIComponent(id)}`)}
+            />
+          </div>
+        ) : (
+          <div className="space-y-4 animate-fade-in">
+            <button
+              type="button"
+              onClick={() => setHomeView("choose")}
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Back</span>
+            </button>
+
+            <section
+              id="setup"
+              className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-6 space-y-5"
+            >
               {!keypair ? (
                 <IdentityUnlockCard
                   allowPhoneHandoff
@@ -795,9 +809,9 @@ export function App() {
                   }}
                 />
               ) : loadingUnified && !unified ? (
-                <div className="flex items-center justify-center py-8 gap-2 text-xs text-neutral-400">
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Loading your profile…</span>
+                <div className="flex items-center justify-center py-10 gap-2 text-sm text-neutral-400">
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                  <span>Loading…</span>
                 </div>
               ) : (
                 <VerifyFlow
@@ -815,9 +829,9 @@ export function App() {
                   }}
                 />
               )}
-            </div>
-          )}
-        </section>
+            </section>
+          </div>
+        )}
 
           </>
         )}

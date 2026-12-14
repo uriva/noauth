@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  ArrowLeft,
   ArrowUpRight,
+  BadgeCheck,
   Check,
   ChevronDown,
   Copy,
   Fingerprint,
   Loader2,
-  Plus,
   RefreshCw,
   ShieldCheck,
   Smartphone,
@@ -43,7 +44,7 @@ interface TaskStatus {
 }
 
 const createInitialInputs = (
-  startPlatform: Platform,
+  startPlatform: Platform | null,
   initialHandle?: string,
 ): Record<Platform, string> => ({
   instagram: startPlatform === "instagram" ? (initialHandle ?? "") : "",
@@ -62,10 +63,10 @@ const detectPlatformFromUrl = (raw: string): Platform | null => {
 };
 
 const INPUT_PLACEHOLDERS: Record<Platform, string> = {
-  instagram: "Your Instagram @username",
-  twitter: "Your X @handle",
-  facebook: "Paste your Facebook post link",
-  linkedin: "Paste your LinkedIn post link",
+  instagram: "@username",
+  twitter: "@handle",
+  facebook: "Paste post link",
+  linkedin: "Paste post link",
 };
 
 const SHORT_LABELS: Record<Platform, string> = {
@@ -93,20 +94,23 @@ export function VerifyFlow({
   initialPlatform?: Platform;
   initialHandle?: string;
 }) {
-  const startPlatform: Platform = initialPlatform ?? "instagram";
   const mobile = isMobileDevice();
   const linkedProfiles = unified?.profiles ?? [];
+  const linkedPlatforms = new Set(linkedProfiles.map((p) => p.platform));
+  const availablePlatforms = ALL_PLATFORMS.filter(
+    (p) => !linkedPlatforms.has(p),
+  );
 
-  const [platform, setPlatform] = useState<Platform>(startPlatform);
-  const [addingAnother, setAddingAnother] = useState(false);
+  const [platform, setPlatform] = useState<Platform | null>(
+    initialPlatform ?? null,
+  );
   const [inputs, setInputs] = useState<Record<Platform, string>>(() =>
-    createInitialInputs(startPlatform, initialHandle),
+    createInitialInputs(initialPlatform ?? null, initialHandle),
   );
   const [tasks, setTasks] = useState<Partial<Record<Platform, TaskStatus>>>({});
   const [globalNotice, setGlobalNotice] = useState<string | null>(null);
   const [copiedTag, setCopiedTag] = useState(false);
 
-  // Track latest unified identity so parallel verifications never clobber each other
   const unifiedRef = useRef<UnifiedIdentity | null>(unified);
   unifiedRef.current = unified;
 
@@ -131,15 +135,15 @@ export function VerifyFlow({
       cancelled = true;
     };
   }, []);
-  const postOnly = isPostOnlyPlatform(platform);
-  const meta = PLATFORM_META[platform];
-  const currentTask = tasks[platform];
-  const inputValue = inputs[platform];
+
+  const postOnly = platform ? isPostOnlyPlatform(platform) : false;
+  const meta = platform ? PLATFORM_META[platform] : null;
+  const currentTask = platform ? tasks[platform] : undefined;
+  const inputValue = platform ? inputs[platform] : "";
   const busy = Boolean(currentTask?.busy);
   const error = currentTask?.error ?? null;
   const errorReason = currentTask?.errorReason ?? null;
   const bioTag = formatBioTag(keypair.publicKey);
-  const showSetupForm = compact || linkedProfiles.length === 0 || addingAnother;
 
   const updateInput = (targetPlatform: Platform, value: string) => {
     setInputs((prev) => ({ ...prev, [targetPlatform]: value }));
@@ -191,7 +195,7 @@ export function VerifyFlow({
       onKeypairChange(fresh);
       setMoreOpen(false);
       setShowTransfer(false);
-      setGlobalNotice("Switched to a passkey-backed key.");
+      setGlobalNotice("Switched to a passkey.");
     } catch (err) {
       setKeyError(
         err instanceof Error ? err.message : "Could not create passkey.",
@@ -209,7 +213,7 @@ export function VerifyFlow({
       onKeypairChange(restored);
       setMoreOpen(false);
       setShowTransfer(false);
-      setGlobalNotice("Unlocked passkey identity.");
+      setGlobalNotice("Unlocked passkey.");
     } catch (err) {
       setKeyError(
         err instanceof Error ? err.message : "Could not unlock passkey.",
@@ -228,10 +232,10 @@ export function VerifyFlow({
       onKeypairChange(fresh);
       setMoreOpen(false);
       setShowTransfer(false);
-      setGlobalNotice("Generated a new keypair.");
+      setGlobalNotice("Created a new key.");
     } catch (err) {
       setKeyError(
-        err instanceof Error ? err.message : "Could not generate keypair.",
+        err instanceof Error ? err.message : "Could not create new key.",
       );
     } finally {
       setKeyBusy(null);
@@ -262,6 +266,7 @@ export function VerifyFlow({
 
   const handleVerify = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!platform) return;
     const targetPlatform = platform;
     const rawValue = inputs[targetPlatform].trim();
     const targetPostOnly = isPostOnlyPlatform(targetPlatform);
@@ -306,7 +311,7 @@ export function VerifyFlow({
 
       if (!res.ok || !data.ok || !data.unified) {
         updateTask(targetPlatform, {
-          error: data.error || "Could not find your tag on that profile yet.",
+          error: data.error || "Tag not found yet.",
           errorReason: data.reason ?? null,
         });
         return;
@@ -315,17 +320,17 @@ export function VerifyFlow({
       const merged = mergeUnified(data.unified);
       onUnifiedChange(merged);
       updateInput(targetPlatform, "");
-      setAddingAnother(false);
+      setPlatform(null);
       const verifiedViaPost = data.identity?.source === "post";
       updateTask(targetPlatform, { error: null, errorReason: null });
       setGlobalNotice(
         verifiedViaPost
-          ? `Verified ${data.identity?.display || targetMeta.label}. You can delete that temporary post now.`
-          : `Verified ${data.identity?.display || targetMeta.label}. You're all set!`,
+          ? `Verified ${data.identity?.display || targetMeta.label}. You can delete that post now.`
+          : `Verified ${data.identity?.display || targetMeta.label}!`,
       );
     } catch {
       updateTask(targetPlatform, {
-        error: "Network error while checking your profile.",
+        error: "Network error. Try again.",
         errorReason: null,
       });
     } finally {
@@ -358,6 +363,7 @@ export function VerifyFlow({
       if (res.ok) {
         const refreshed = await fetch(
           `/api/web/key/${encodeURIComponent(keypair.publicKey)}`,
+          { cache: "no-store" },
         );
         if (refreshed.ok) {
           const next = (await refreshed.json()) as UnifiedIdentity;
@@ -374,230 +380,107 @@ export function VerifyFlow({
     }
   };
 
-  const renderPlatformInstruction = () => {
+  const renderPasteAction = () => {
     if (platform === "instagram") {
       return mobile ? (
-        <>
-          Open the <strong>Instagram</strong> app →{" "}
-          <strong>Edit profile</strong> → paste into <strong>Bio</strong> →{" "}
-          <strong>Done</strong>.
-        </>
+        <span>Paste in Instagram → Edit profile → Bio</span>
       ) : (
-        <>
-          Open{" "}
-          <a
-            href="https://www.instagram.com/accounts/edit/"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="underline underline-offset-2 font-medium text-neutral-900 dark:text-white inline-flex items-center gap-0.5"
-          >
-            <span>Instagram Edit Profile</span>
-            <ArrowUpRight className="w-3 h-3" />
-          </a>
-          , paste the tag into your <strong>Bio</strong>, and click{" "}
-          <strong>Submit</strong>.
-        </>
+        <a
+          href="https://www.instagram.com/accounts/edit/"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1 underline underline-offset-4 hover:opacity-80"
+        >
+          <span>Paste in Instagram bio</span>
+          <ArrowUpRight className="w-4 h-4" />
+        </a>
       );
     }
     if (platform === "twitter") {
       return mobile ? (
-        <>
-          Open the <strong>X</strong> app → <strong>Edit profile</strong> →
-          paste into <strong>Bio</strong> → <strong>Save</strong>.
-        </>
+        <span>Paste in X → Edit profile → Bio</span>
       ) : (
-        <>
-          Open{" "}
-          <a
-            href="https://x.com/settings/profile"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="underline underline-offset-2 font-medium text-neutral-900 dark:text-white inline-flex items-center gap-0.5"
-          >
-            <span>X Edit Profile</span>
-            <ArrowUpRight className="w-3 h-3" />
-          </a>
-          , paste the tag into your <strong>Bio</strong>, and click{" "}
-          <strong>Save</strong>.
-        </>
+        <a
+          href="https://x.com/settings/profile"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1 underline underline-offset-4 hover:opacity-80"
+        >
+          <span>Paste in X bio</span>
+          <ArrowUpRight className="w-4 h-4" />
+        </a>
       );
     }
     if (platform === "facebook") {
-      return (
-        <>
-          Make a quick <strong>public Facebook post</strong> with your tag, tap{" "}
-          <strong>Share → Copy link</strong>, and paste the link below. You can
-          delete the post right after.
-        </>
-      );
+      return <span>Post it publicly on Facebook and copy the link</span>;
     }
-    return (
-      <>
-        Make a quick <strong>public LinkedIn post</strong> with your tag, copy
-        its link, and paste it below. You can delete the post right after.
-      </>
-    );
+    return <span>Post it publicly on LinkedIn and copy the link</span>;
   };
 
   return (
-    <div className="space-y-4">
-      {/* Verified profiles summary (returning users) */}
-      {!compact && linkedProfiles.length > 0 && (
-        <div className="space-y-2.5">
-          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 divide-y divide-emerald-500/15">
-            {linkedProfiles.map((p) => {
-              const id = `${p.platform}:${p.handle}`;
-              return (
-                <div
-                  key={id}
-                  className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <PlatformIcon
-                      platform={p.platform}
-                      className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0"
-                    />
-                    <a
-                      href={p.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="font-medium text-neutral-900 dark:text-white hover:underline inline-flex items-center gap-0.5 truncate"
-                    >
-                      <span className="truncate">{p.display}</span>
-                      <ArrowUpRight className="w-3 h-3 opacity-60 shrink-0" />
-                    </a>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={unlinkingKey === id}
-                    onClick={() => handleUnlink(p.platform, p.handle)}
-                    title={`Unlink ${p.display}`}
-                    aria-label={`Unlink ${p.display}`}
-                    className="p-1 text-neutral-400 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer disabled:opacity-50 shrink-0"
-                  >
-                    {unlinkingKey === id ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Trash2 className="w-3.5 h-3.5" />
-                    )}
-                  </button>
-                </div>
-              );
-            })}
+    <div className="space-y-6">
+      {/* Focused single-platform verification screen */}
+      {platform && meta ? (
+        <div className="space-y-5 animate-fade-in">
+          <button
+            type="button"
+            onClick={() => {
+              setPlatform(null);
+              setGlobalNotice(null);
+            }}
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back</span>
+          </button>
+
+          <div className="flex items-center gap-2.5">
+            <PlatformIcon platform={platform} className="w-6 h-6 shrink-0" />
+            <h2 className="text-xl sm:text-2xl font-semibold tracking-tight text-neutral-900 dark:text-white">
+              Verify {SHORT_LABELS[platform]}
+            </h2>
           </div>
 
-          {unlinkError && (
-            <p className="text-xs text-rose-600 dark:text-rose-400">
-              {unlinkError}
-            </p>
-          )}
-
-          {!addingAnother && (
-            <button
-              type="button"
-              onClick={() => {
-                setAddingAnother(true);
-                setGlobalNotice(null);
-              }}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-neutral-600 hover:text-black dark:text-neutral-300 dark:hover:text-white cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Link another social profile</span>
-            </button>
-          )}
-        </div>
-      )}
-
-      {globalNotice && (
-        <p className="text-xs text-emerald-700 dark:text-emerald-400 leading-relaxed">
-          {globalNotice}
-        </p>
-      )}
-
-      {/* Clean 1-2-3 guided registration */}
-      {showSetupForm && (
-        <div className="space-y-4">
-          {!compact && linkedProfiles.length > 0 && (
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-neutral-900 dark:text-white">
-                Add another profile
-              </span>
-              <button
-                type="button"
-                onClick={() => setAddingAnother(false)}
-                className="text-xs text-neutral-400 hover:text-black dark:hover:text-white cursor-pointer"
-              >
-                Cancel
-              </button>
-            </div>
-          )}
-
-          {/* Step 1: Pick network */}
+          {/* Step 1: Copy */}
           <div className="space-y-2">
-            <div className="text-xs font-semibold text-neutral-900 dark:text-white">
-              1. Pick a profile
+            <div className="text-sm font-semibold text-neutral-900 dark:text-white">
+              1. Copy your tag
             </div>
-            <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-neutral-100 dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800">
-              {ALL_PLATFORMS.map((p) => {
-                const active = platform === p;
-                return (
-                  <button
-                    key={p}
-                    type="button"
-                    onClick={() => {
-                      setPlatform(p);
-                      setGlobalNotice(null);
-                    }}
-                    className={`inline-flex flex-col sm:flex-row items-center justify-center gap-1 py-2 px-1.5 rounded-lg text-[11px] font-medium transition-all cursor-pointer ${
-                      active
-                        ? "bg-white dark:bg-[#1a1a1a] text-black dark:text-white shadow-xs"
-                        : "text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200"
-                    }`}
-                  >
-                    <PlatformIcon platform={p} className="w-3.5 h-3.5 shrink-0" />
-                    <span>{SHORT_LABELS[p]}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Step 2: Copy & paste tag */}
-          <div className="space-y-2">
-            <div className="text-xs font-semibold text-neutral-900 dark:text-white">
-              2. Copy this tag and paste it in {meta.label}
-            </div>
-            <div className="flex items-center gap-2 rounded-xl bg-neutral-50 dark:bg-[#0b0b0b] border border-neutral-200 dark:border-neutral-800 pl-3 pr-1.5 py-1.5">
-              <span className="flex-1 min-w-0 font-mono-code text-xs text-black dark:text-white truncate select-all">
+            <div className="flex items-center gap-2 rounded-2xl bg-neutral-50 dark:bg-[#0b0b0b] border border-neutral-200 dark:border-neutral-800 pl-3.5 pr-2 py-2">
+              <span className="flex-1 min-w-0 font-mono-code text-sm text-black dark:text-white truncate select-all">
                 {bioTag}
               </span>
               <button
                 type="button"
                 onClick={copyBioTag}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-black text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200 text-xs font-medium shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-black text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200 text-sm font-medium shrink-0 cursor-pointer"
               >
                 {copiedTag ? (
                   <>
-                    <Check className="w-3.5 h-3.5 text-emerald-400 dark:text-emerald-600" />
+                    <Check className="w-4 h-4 text-emerald-400 dark:text-emerald-600" />
                     <span>Copied</span>
                   </>
                 ) : (
                   <>
-                    <Copy className="w-3.5 h-3.5" />
+                    <Copy className="w-4 h-4" />
                     <span>Copy</span>
                   </>
                 )}
               </button>
             </div>
-            <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-              {renderPlatformInstruction()}
-            </p>
+          </div>
+
+          {/* Step 2: Paste */}
+          <div className="space-y-1">
+            <div className="text-sm font-semibold text-neutral-900 dark:text-white">
+              2. {renderPasteAction()}
+            </div>
           </div>
 
           {/* Step 3: Verify */}
-          <form onSubmit={handleVerify} className="space-y-2.5">
-            <div className="text-xs font-semibold text-neutral-900 dark:text-white">
-              3. Enter your {postOnly ? "post link" : "username"} to verify
+          <form onSubmit={handleVerify} className="space-y-3">
+            <div className="text-sm font-semibold text-neutral-900 dark:text-white">
+              3. Enter your {postOnly ? "post link" : "username"}
             </div>
             <input
               type="text"
@@ -614,41 +497,128 @@ export function VerifyFlow({
               }}
               placeholder={INPUT_PLACEHOLDERS[platform]}
               required
-              className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0d0d0d] border border-neutral-200 dark:border-neutral-800 text-sm text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-600 focus:outline-none focus:border-black dark:focus:border-white transition-colors"
+              autoFocus
+              className="w-full px-4 py-3.5 rounded-2xl bg-white dark:bg-[#0d0d0d] border border-neutral-200 dark:border-neutral-800 text-base text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-600 focus:outline-none focus:border-black dark:focus:border-white transition-colors"
             />
 
             {error && (
-              <div className="space-y-1">
-                <p className="text-xs text-rose-600 dark:text-rose-400 leading-relaxed">
-                  {error}
-                </p>
-                {!postOnly && errorReason === "private_or_unavailable" && (
-                  <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                    Private profile? Paste a public {meta.label} post link with
-                    your tag in the box above instead.
-                  </p>
-                )}
-              </div>
+              <p className="text-sm text-rose-600 dark:text-rose-400">
+                {error}
+                {!postOnly && errorReason === "private_or_unavailable"
+                  ? " Private profile? Paste a public post link instead."
+                  : ""}
+              </p>
             )}
 
             <button
               type="submit"
               disabled={busy}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-black text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200 text-sm font-medium transition-colors disabled:opacity-60 cursor-pointer"
+              className="w-full inline-flex items-center justify-center gap-2 px-5 py-4 rounded-2xl bg-black text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200 text-base font-medium transition-colors disabled:opacity-60 cursor-pointer"
             >
               {busy ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
+                <Loader2 className="w-5 h-5 animate-spin" />
               ) : (
-                <ShieldCheck className="w-4 h-4" />
+                <ShieldCheck className="w-5 h-5" />
               )}
-              <span>Verify {meta.label}</span>
+              <span>Verify {SHORT_LABELS[platform]}</span>
             </button>
           </form>
+        </div>
+      ) : (
+        /* Main picker screen: existing verified profiles + add ones you don't have yet */
+        <div className="space-y-6 animate-fade-in">
+          {!compact && linkedProfiles.length > 0 && (
+            <div className="space-y-3">
+              <h2 className="text-xl sm:text-2xl font-semibold tracking-tight text-neutral-900 dark:text-white">
+                Your profiles
+              </h2>
+              <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/5 divide-y divide-emerald-500/15">
+                {linkedProfiles.map((p) => {
+                  const id = `${p.platform}:${p.handle}`;
+                  return (
+                    <div
+                      key={id}
+                      className="flex items-center justify-between gap-3 px-4 py-3.5 text-base"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <PlatformIcon
+                          platform={p.platform}
+                          className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0"
+                        />
+                        <a
+                          href={p.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="font-medium text-neutral-900 dark:text-white hover:underline inline-flex items-center gap-1 truncate"
+                        >
+                          <span className="truncate">{p.display}</span>
+                          <BadgeCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        </a>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={unlinkingKey === id}
+                        onClick={() => handleUnlink(p.platform, p.handle)}
+                        title={`Remove ${p.display}`}
+                        aria-label={`Remove ${p.display}`}
+                        className="p-1.5 text-neutral-400 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+                      >
+                        {unlinkingKey === id ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Trash2 className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {unlinkError && (
+                <p className="text-sm text-rose-600 dark:text-rose-400">
+                  {unlinkError}
+                </p>
+              )}
+            </div>
+          )}
+
+          {globalNotice && (
+            <p className="text-sm font-medium text-emerald-700 dark:text-emerald-400">
+              {globalNotice}
+            </p>
+          )}
+
+          {availablePlatforms.length > 0 && (
+            <div className="space-y-3">
+              <h2 className="text-xl sm:text-2xl font-semibold tracking-tight text-neutral-900 dark:text-white">
+                {linkedProfiles.length > 0
+                  ? "Add another profile"
+                  : "Pick a profile to verify"}
+              </h2>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                {availablePlatforms.map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => {
+                      setPlatform(p);
+                      setGlobalNotice(null);
+                    }}
+                    className="flex items-center justify-center gap-2.5 px-4 py-4 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-[#141414] hover:border-black dark:hover:border-white text-base font-medium text-neutral-900 dark:text-white transition-colors cursor-pointer"
+                  >
+                    <PlatformIcon platform={p} className="w-5 h-5 shrink-0" />
+                    <span>{SHORT_LABELS[p]}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
       {/* Quiet collapsed "More options" for device transfer, backup, and key management */}
-      <div className="pt-3 border-t border-neutral-100 dark:border-neutral-800/80 space-y-3">
+      <div className="pt-4 border-t border-neutral-100 dark:border-neutral-800/80 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <button
             type="button"
@@ -657,23 +627,23 @@ export function VerifyFlow({
               setKeyError(null);
             }}
             aria-expanded={moreOpen}
-            className="inline-flex items-center gap-1 text-xs text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1 text-sm text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white transition-colors cursor-pointer"
           >
             <span>More options</span>
             <ChevronDown
-              className={`w-3.5 h-3.5 transition-transform ${
+              className={`w-4 h-4 transition-transform ${
                 moreOpen ? "rotate-180" : ""
               }`}
             />
           </button>
 
           {passkeyBacked ? (
-            <span className="inline-flex items-center gap-1 text-[11px] text-emerald-700 dark:text-emerald-400">
-              <Fingerprint className="w-3 h-3" />
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+              <Fingerprint className="w-3.5 h-3.5" />
               <span>Passkey synced</span>
             </span>
           ) : (
-            <span className="text-[11px] text-neutral-400 dark:text-neutral-500">
+            <span className="text-xs text-neutral-400 dark:text-neutral-500">
               Saved on this device
             </span>
           )}
@@ -685,7 +655,7 @@ export function VerifyFlow({
               <button
                 type="button"
                 onClick={() => setShowTransfer((v) => !v)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-medium transition-colors cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border text-xs font-medium transition-colors cursor-pointer ${
                   showTransfer
                     ? "border-black dark:border-white text-black dark:text-white"
                     : "border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:border-black dark:hover:border-white"
@@ -699,7 +669,7 @@ export function VerifyFlow({
                 type="button"
                 disabled={keyBusy !== null}
                 onClick={copySecretKey}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-600 hover:text-black dark:text-neutral-300 dark:hover:text-white text-xs font-medium transition-colors disabled:opacity-60 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-600 hover:text-black dark:text-neutral-300 dark:hover:text-white text-xs font-medium transition-colors disabled:opacity-60 cursor-pointer"
               >
                 {keyBusy === "copy" ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -721,7 +691,7 @@ export function VerifyFlow({
                   type="button"
                   disabled={keyBusy !== null}
                   onClick={handleCreatePasskey}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-600 hover:text-black dark:text-neutral-300 dark:hover:text-white text-xs font-medium transition-colors disabled:opacity-60 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-600 hover:text-black dark:text-neutral-300 dark:hover:text-white text-xs font-medium transition-colors disabled:opacity-60 cursor-pointer"
                 >
                   {keyBusy === "create-passkey" ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -737,7 +707,7 @@ export function VerifyFlow({
                   type="button"
                   disabled={keyBusy !== null}
                   onClick={handleUnlockPasskey}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-500 hover:text-black dark:hover:text-white text-xs font-medium transition-colors disabled:opacity-60 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-500 hover:text-black dark:hover:text-white text-xs font-medium transition-colors disabled:opacity-60 cursor-pointer"
                 >
                   {keyBusy === "unlock-passkey" ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -752,7 +722,7 @@ export function VerifyFlow({
                 type="button"
                 disabled={keyBusy !== null}
                 onClick={passkeyBacked ? handleCreatePasskey : handleRotateKey}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-500 hover:text-black dark:hover:text-white text-xs font-medium transition-colors disabled:opacity-60 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-500 hover:text-black dark:hover:text-white text-xs font-medium transition-colors disabled:opacity-60 cursor-pointer"
               >
                 {keyBusy === "rotate" || keyBusy === "create-passkey" ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -775,7 +745,7 @@ export function VerifyFlow({
             />
 
             {keyError && (
-              <p className="text-xs text-rose-600 dark:text-rose-400">
+              <p className="text-sm text-rose-600 dark:text-rose-400">
                 {keyError}
               </p>
             )}
