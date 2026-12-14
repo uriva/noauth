@@ -1,5 +1,6 @@
-import { useState } from "react";
-import { Fingerprint, KeyRound, Loader2 } from "lucide-react";
+import { useEffect, useState } from "react";
+import QRCode from "qrcode";
+import { Fingerprint, KeyRound, Loader2, Smartphone } from "lucide-react";
 import {
   createPasskeyIdentity,
   generatePQKeypair,
@@ -9,36 +10,99 @@ import {
   unlockPasskeyIdentity,
   type ActiveIdentity,
 } from "../lib/clientCrypto";
+import { detectDeviceKind } from "../lib/device";
 
 /**
- * First-run / recovery onboarding card for Passkey (WebAuthn PRF) identities.
- * Requires a user click so the OS biometric/passkey prompt fires cleanly on
- * demand, and falls back to a browser-local key when PRF isn't supported.
+ * Dead-simple, device-aware onboarding card:
+ * - On desktop (outside /auth or /v/:id): recommends scanning a quick QR to
+ *   set up on your phone (where Face ID / fingerprint and social apps live),
+ *   with a single fallback button to set up on this computer.
+ * - On mobile (or inside /auth and /v/:id): one primary button that creates a
+ *   passkey automatically (and silently falls back to a browser key if PRF is
+ *   unavailable), plus a quiet link for returning users.
  */
 export function IdentityUnlockCard({
   onReady,
   compact = false,
   preferUnlock = false,
+  allowPhoneHandoff = false,
 }: {
   onReady: (identity: ActiveIdentity) => void;
   compact?: boolean;
   preferUnlock?: boolean;
+  allowPhoneHandoff?: boolean;
 }) {
-  const webAuthnAvailable = isWebAuthnSupported();
+  const device = detectDeviceKind();
+  const isDesktop = device === "desktop";
+  const showPhoneFirst = allowPhoneHandoff && isDesktop && !preferUnlock;
+
   const [busy, setBusy] = useState<"create" | "unlock" | "local" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [prfUnsupported, setPrfUnsupported] = useState(!webAuthnAvailable);
+  const [showLocalFallback, setShowLocalFallback] = useState(false);
+  const [phoneQrUrl, setPhoneQrUrl] = useState<string>("");
 
-  const handleCreatePasskey = async () => {
+  const origin =
+    typeof window !== "undefined"
+      ? window.location.origin
+      : "https://noauth.uriv.me";
+  const mobileSetupUrl = `${origin.replace(/\/+$/, "")}/?setup=1`;
+
+  useEffect(() => {
+    if (!showPhoneFirst) return;
+    let cancelled = false;
+    void QRCode.toString(mobileSetupUrl, {
+      type: "svg",
+      margin: 4,
+      errorCorrectionLevel: "M",
+      color: { dark: "#000000", light: "#ffffff" },
+    })
+      .then((svg) => {
+        if (!cancelled) {
+          setPhoneQrUrl(
+            `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,
+          );
+        }
+      })
+      .catch(() => {
+        // ignore QR errors
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showPhoneFirst, mobileSetupUrl]);
+
+  const createLocalKey = async () => {
+    const kp = await generatePQKeypair();
+    saveStoredIdentity(kp);
+    onReady(kp);
+  };
+
+  const handleCreate = async () => {
     setError(null);
     setBusy("create");
     try {
+      if (!isWebAuthnSupported()) {
+        await createLocalKey();
+        return;
+      }
       const id = await createPasskeyIdentity();
       onReady(id);
     } catch (err) {
       if (err instanceof PrfUnsupportedError) {
-        setPrfUnsupported(true);
+        // Seamlessly fall back to a browser key without making the user think.
+        try {
+          await createLocalKey();
+          return;
+        } catch (localErr) {
+          setError(
+            localErr instanceof Error
+              ? localErr.message
+              : "Could not create your key in this browser.",
+          );
+          return;
+        }
       }
+      setShowLocalFallback(true);
       setError(
         err instanceof Error ? err.message : "Could not create passkey.",
       );
@@ -47,7 +111,7 @@ export function IdentityUnlockCard({
     }
   };
 
-  const handleUnlockPasskey = async () => {
+  const handleUnlock = async () => {
     setError(null);
     setBusy("unlock");
     try {
@@ -55,7 +119,7 @@ export function IdentityUnlockCard({
       onReady(id);
     } catch (err) {
       if (err instanceof PrfUnsupportedError) {
-        setPrfUnsupported(true);
+        setShowLocalFallback(true);
       }
       setError(
         err instanceof Error ? err.message : "Could not unlock passkey.",
@@ -65,23 +129,106 @@ export function IdentityUnlockCard({
     }
   };
 
-  const handleCreateLocal = async () => {
+  const handleLocalOnly = async () => {
     setError(null);
     setBusy("local");
     try {
-      const kp = await generatePQKeypair();
-      saveStoredIdentity(kp);
-      onReady(kp);
+      await createLocalKey();
     } catch (err) {
       setError(
         err instanceof Error
           ? err.message
-          : "Your browser does not support Web Crypto Ed25519 yet.",
+          : "Could not create your key in this browser.",
       );
     } finally {
       setBusy(null);
     }
   };
+
+  const biometricLabel =
+    device === "ios"
+      ? "Face ID or Touch ID"
+      : device === "android"
+        ? "your phone's passkey"
+        : "your passkey";
+
+  if (showPhoneFirst) {
+    return (
+      <div className="space-y-4 animate-fade-in">
+        <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-[#141414] p-4 flex flex-col sm:flex-row items-center gap-4">
+          <div className="w-36 h-36 rounded-xl bg-white p-1.5 border border-neutral-200 shrink-0 flex items-center justify-center overflow-hidden">
+            {phoneQrUrl ? (
+              <img
+                src={phoneQrUrl}
+                alt="Open NoAuth setup on your phone"
+                className="w-full h-full block object-contain"
+              />
+            ) : (
+              <Loader2 className="w-4 h-4 animate-spin text-neutral-400" />
+            )}
+          </div>
+
+          <div className="space-y-1.5 text-center sm:text-left">
+            <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-900 dark:text-white">
+              <Smartphone className="w-3.5 h-3.5" />
+              <span>Easiest: set up on your phone</span>
+            </div>
+            <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+              Scan with your phone&apos;s camera. Your key saves with Face ID or
+              fingerprint, and your social apps are already right there.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-2.5 pt-1">
+          <button
+            type="button"
+            disabled={busy !== null}
+            onClick={handleCreate}
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-black text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200 text-xs font-medium transition-colors disabled:opacity-60 cursor-pointer"
+          >
+            {busy === "create" ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Fingerprint className="w-3.5 h-3.5" />
+            )}
+            <span>Set up on this computer instead</span>
+          </button>
+
+          {isWebAuthnSupported() && (
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={handleUnlock}
+              className="text-xs text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white underline underline-offset-2 transition-colors disabled:opacity-60 cursor-pointer"
+            >
+              {busy === "unlock"
+                ? "Unlocking…"
+                : "Already set up? Unlock with passkey"}
+            </button>
+          )}
+        </div>
+
+        {error && (
+          <div className="space-y-1.5">
+            <p className="text-xs text-rose-600 dark:text-rose-400">{error}</p>
+            {showLocalFallback && (
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={handleLocalOnly}
+                className="text-xs font-medium text-neutral-700 hover:text-black dark:text-neutral-200 dark:hover:text-white underline underline-offset-2 cursor-pointer"
+              >
+                {busy === "local"
+                  ? "Creating key…"
+                  : "Continue without passkey"}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div
@@ -92,95 +239,75 @@ export function IdentityUnlockCard({
       } animate-fade-in`}
     >
       <div className="space-y-1">
-        <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-900 dark:text-white">
-          <Fingerprint className="w-3.5 h-3.5" />
-          <span>
-            {preferUnlock
-              ? "Unlock or create your post-quantum passkey"
-              : "Set up your post-quantum passkey"}
-          </span>
+        <div className="text-sm font-semibold text-neutral-900 dark:text-white">
+          {preferUnlock
+            ? "Unlock your NoAuth key"
+            : "Step 1 · Create your key"}
         </div>
         <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-          Your ML-DSA-65 + Ed25519 key is derived on demand via Face ID, Touch
-          ID, or security key (WebAuthn PRF). Nothing secret is stored in
-          browser storage, and it syncs across your devices.
+          {preferUnlock
+            ? `Tap below to unlock with ${biometricLabel}. New here? You can set up in 30 seconds.`
+            : `Saved automatically with ${biometricLabel}. No passwords or accounts.`}
         </p>
       </div>
 
-      {webAuthnAvailable && !prfUnsupported && (
-        <div className="flex flex-col sm:flex-row gap-2">
-          <button
-            type="button"
-            disabled={busy !== null}
-            onClick={preferUnlock ? handleUnlockPasskey : handleCreatePasskey}
-            className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-black text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200 text-xs font-medium transition-colors disabled:opacity-60 cursor-pointer"
-          >
-            {busy === (preferUnlock ? "unlock" : "create") ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Fingerprint className="w-3.5 h-3.5" />
-            )}
-            <span>
-              {preferUnlock
-                ? "Unlock existing passkey"
-                : "Create passkey identity"}
-            </span>
-          </button>
+      <button
+        type="button"
+        disabled={busy !== null}
+        onClick={preferUnlock ? handleUnlock : handleCreate}
+        className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-full bg-black text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200 text-sm font-medium transition-colors disabled:opacity-60 cursor-pointer"
+      >
+        {busy === (preferUnlock ? "unlock" : "create") ? (
+          <Loader2 className="w-4 h-4 animate-spin" />
+        ) : (
+          <Fingerprint className="w-4 h-4" />
+        )}
+        <span>
+          {preferUnlock ? "Unlock with passkey" : "Create my key"}
+        </span>
+      </button>
 
-          <button
-            type="button"
-            disabled={busy !== null}
-            onClick={preferUnlock ? handleCreatePasskey : handleUnlockPasskey}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-full border border-neutral-300 dark:border-neutral-700 hover:border-black dark:hover:border-white text-xs font-medium text-neutral-700 dark:text-neutral-200 transition-colors disabled:opacity-60 cursor-pointer"
-          >
-            {busy === (preferUnlock ? "create" : "unlock") ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <KeyRound className="w-3.5 h-3.5" />
-            )}
-            <span>
-              {preferUnlock
-                ? "Create new passkey"
-                : "Unlock existing passkey"}
-            </span>
-          </button>
+      {error && (
+        <div className="space-y-1.5">
+          <p className="text-xs text-rose-600 dark:text-rose-400 leading-relaxed">
+            {error}
+          </p>
+          {showLocalFallback && (
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={handleLocalOnly}
+              className="inline-flex items-center gap-1 text-xs font-medium text-neutral-700 hover:text-black dark:text-neutral-200 dark:hover:text-white underline underline-offset-2 cursor-pointer"
+            >
+              <KeyRound className="w-3 h-3" />
+              <span>
+                {busy === "local"
+                  ? "Creating key…"
+                  : "Continue without passkey"}
+              </span>
+            </button>
+          )}
         </div>
       )}
 
-      {error && (
-        <p className="text-xs text-rose-600 dark:text-rose-400 leading-relaxed">
-          {error}
-        </p>
+      {isWebAuthnSupported() && (
+        <div className="text-center pt-0.5">
+          <button
+            type="button"
+            disabled={busy !== null}
+            onClick={preferUnlock ? handleCreate : handleUnlock}
+            className="text-xs text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white underline underline-offset-2 transition-colors disabled:opacity-60 cursor-pointer"
+          >
+            {preferUnlock
+              ? busy === "create"
+                ? "Creating key…"
+                : "First time? Create a new key"
+              : busy === "unlock"
+                ? "Unlocking…"
+                : "Already set up? Unlock with passkey"}
+          </button>
+        </div>
       )}
-
-      <div className="flex items-center justify-between gap-2 pt-0.5">
-        {prfUnsupported ? (
-          <button
-            type="button"
-            disabled={busy !== null}
-            onClick={handleCreateLocal}
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-black text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200 text-xs font-medium transition-colors disabled:opacity-60 cursor-pointer"
-          >
-            {busy === "local" ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <KeyRound className="w-3.5 h-3.5" />
-            )}
-            <span>Continue with browser-only key</span>
-          </button>
-        ) : (
-          <button
-            type="button"
-            disabled={busy !== null}
-            onClick={handleCreateLocal}
-            className="text-[11px] text-neutral-400 hover:text-neutral-700 dark:text-neutral-500 dark:hover:text-neutral-200 underline underline-offset-2 transition-colors disabled:opacity-60 cursor-pointer"
-          >
-            {busy === "local"
-              ? "Generating browser key…"
-              : "Use a browser-only key instead"}
-          </button>
-        )}
-      </div>
     </div>
   );
 }

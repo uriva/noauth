@@ -81,7 +81,10 @@ export function App() {
   const [openInfo, setOpenInfo] = useState<"video" | "how" | "use-cases" | null>(
     null,
   );
-  const [setupOpen, setSetupOpen] = useState(false);
+  const [setupOpen, setSetupOpen] = useState(() => {
+    if (typeof window === "undefined") return false;
+    return new URLSearchParams(window.location.search).get("setup") === "1";
+  });
   const [keypair, setKeypair] = useState<ActiveIdentity | null>(() =>
     typeof window !== "undefined" ? loadStoredIdentity() : null,
   );
@@ -230,6 +233,14 @@ export function App() {
     };
 
     captureIncomingHashImport();
+    if (
+      typeof window !== "undefined" &&
+      new URLSearchParams(window.location.search).get("setup") === "1"
+    ) {
+      window.setTimeout(() => {
+        document.getElementById("setup")?.scrollIntoView({ behavior: "smooth" });
+      }, 100);
+    }
     window.addEventListener("hashchange", captureIncomingHashImport);
     return () => {
       window.removeEventListener("hashchange", captureIncomingHashImport);
@@ -731,8 +742,8 @@ export function App() {
                 Set up your identity
               </h2>
               <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                Create or unlock your passkey-backed post-quantum identity and
-                link your social profiles.
+                Takes 30 seconds — link a social profile so people can verify
+                it&apos;s really you.
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -752,27 +763,13 @@ export function App() {
           {setupOpen && (
             <div className="px-5 pb-5 space-y-4 animate-fade-in">
               {!keypair ? (
-                <div className="space-y-3">
-                  <IdentityUnlockCard
-                    onReady={(id) => {
-                      setKeypair(id);
-                      setUnified(null);
-                    }}
-                  />
-                  <details className="rounded-xl border border-neutral-200/80 dark:border-neutral-800 px-3.5 py-2.5">
-                    <summary className="text-xs font-medium text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white cursor-pointer">
-                      Or import an encrypted transfer link / secret backup
-                    </summary>
-                    <div className="mt-2.5">
-                      <KeyImportForm
-                        onImported={(imported) => {
-                          setKeypair(imported);
-                          setUnified(null);
-                        }}
-                      />
-                    </div>
-                  </details>
-                </div>
+                <IdentityUnlockCard
+                  allowPhoneHandoff
+                  onReady={(id) => {
+                    setKeypair(id);
+                    setUnified(null);
+                  }}
+                />
               ) : (
                 <VerifyFlow
                   keypair={keypair}
