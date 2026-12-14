@@ -89,6 +89,9 @@ export function App() {
     typeof window !== "undefined" ? loadStoredIdentity() : null,
   );
   const [unified, setUnified] = useState<UnifiedIdentity | null>(null);
+  const [loadingUnified, setLoadingUnified] = useState<boolean>(() =>
+    Boolean(typeof window !== "undefined" && loadStoredIdentity()),
+  );
   const [transferNotice, setTransferNotice] = useState<string | null>(null);
   const [transferError, setTransferError] = useState<string | null>(null);
   const [pendingEncryptedPayload, setPendingEncryptedPayload] = useState<
@@ -248,9 +251,11 @@ export function App() {
   }, []);
 
   const loadUnifiedForKey = useCallback(async (publicKey: string) => {
+    setLoadingUnified(true);
     try {
       const res = await fetch(
         `/api/web/key/${encodeURIComponent(publicKey)}`,
+        { cache: "no-store" },
       );
       if (res.ok) {
         const data = (await res.json()) as UnifiedIdentity;
@@ -258,12 +263,16 @@ export function App() {
       }
     } catch {
       // ignore
+    } finally {
+      setLoadingUnified(false);
     }
   }, []);
 
   useEffect(() => {
     if (keypair) {
       void loadUnifiedForKey(keypair.publicKey);
+    } else {
+      setLoadingUnified(false);
     }
   }, [keypair, loadUnifiedForKey]);
 
@@ -737,21 +746,36 @@ export function App() {
             aria-expanded={setupOpen}
             className="w-full flex items-center justify-between gap-3 p-5 text-left cursor-pointer group"
           >
-            <div className="space-y-1 min-w-0">
+            <div className="space-y-1.5 min-w-0">
               <h2 className="text-sm font-semibold text-neutral-900 dark:text-white">
-                Set up your identity
+                {unified && unified.profiles.length > 0
+                  ? "Your verified identity"
+                  : "Set up your identity"}
               </h2>
-              <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                Takes 30 seconds — link a social profile so people can verify
-                it&apos;s really you.
-              </p>
+              {unified && unified.profiles.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {unified.profiles.map((p) => (
+                    <span
+                      key={`${p.platform}:${p.handle}`}
+                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-xs font-medium text-emerald-700 dark:text-emerald-400"
+                    >
+                      <PlatformIcon
+                        platform={p.platform}
+                        className="w-3 h-3 shrink-0"
+                      />
+                      <span>{p.display}</span>
+                      <BadgeCheck className="w-3 h-3 shrink-0" />
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                  Takes 30 seconds — link a social profile so people can verify
+                  it&apos;s really you.
+                </p>
+              )}
             </div>
             <div className="flex items-center gap-2 shrink-0">
-              {!setupOpen && unified && unified.profiles.length > 0 && (
-                <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-                  {unified.profiles.length} linked
-                </span>
-              )}
               <ChevronDown
                 className={`w-4 h-4 text-neutral-400 group-hover:text-black dark:group-hover:text-white transition-transform ${
                   setupOpen ? "rotate-180" : ""
@@ -770,6 +794,11 @@ export function App() {
                     setUnified(null);
                   }}
                 />
+              ) : loadingUnified && !unified ? (
+                <div className="flex items-center justify-center py-8 gap-2 text-xs text-neutral-400">
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Loading your profile…</span>
+                </div>
               ) : (
                 <VerifyFlow
                   keypair={keypair}

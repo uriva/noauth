@@ -84,7 +84,12 @@ const isSameOriginWebRequest = (c: Context<{ Bindings: Env }>): boolean => {
 
   if (secFetchSite === "same-origin") return true;
   if (originHeader && originHeader === reqOrigin) return true;
-  if (refererHeader && refererHeader.startsWith(`${reqOrigin}/`)) return true;
+  if (
+    refererHeader &&
+    (refererHeader === reqOrigin || refererHeader.startsWith(`${reqOrigin}/`))
+  ) {
+    return true;
+  }
   if (
     reqOrigin.startsWith("http://localhost:") ||
     reqOrigin.startsWith("http://127.0.0.1:")
@@ -225,6 +230,7 @@ export const createApp = (options?: {
     }
 
     const rows = await loadRowsByPublicKey(c.env.DB, normalized);
+    c.header("Cache-Control", "no-store");
     return c.json(buildUnifiedKeyResponse(normalized, rows, getOrigin(c)));
   };
 
@@ -370,6 +376,7 @@ export const createApp = (options?: {
     }
 
     const rows = await loadRowsByPublicKey(c.env.DB, normalized);
+    c.header("Cache-Control", "no-store");
     return c.json(buildUnifiedKeyResponse(normalized, rows, getOrigin(c)));
   });
 
