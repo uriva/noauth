@@ -1,7 +1,15 @@
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 
 const STORAGE_KEY = "noauth-pq-keypair-v2";
-const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+const TRANSFER_HASH_PREFIX = "import=";
+const ENCRYPTED_BACKUP_PREFIX = "noauth_pq_enc1:";
+const TRANSFER_PBKDF2_ITERATIONS = 600_000;
+const TRANSFER_SALT_BYTES = 16;
+const TRANSFER_IV_BYTES = 12;
+const TRANSFER_AAD = new TextEncoder().encode("noauth:transfer:v1");
+// 32 unambiguous lowercase alphanumeric chars (omits 0, 1, l, o) -> 5 bits/char.
+const PASSPHRASE_ALPHABET = "23456789abcdefghijkmnpqrstuvwxyz";
+export const MIN_TRANSFER_PASSPHRASE_LENGTH = 8;
 
 export interface StoredPQKeypair {
   version: "pq1";
@@ -64,6 +72,9 @@ export const formatBioTag = (publicKey: string): string =>
 
 export const formatSecretBackup = (kp: StoredPQKeypair): string =>
   `noauth_pq_sk:${kp.ed25519PrivateSeed}.${kp.ed25519PublicKey}.${kp.mlDsa65Seed}`;
+
+export const isEncryptedSecretBackup = (raw: string): boolean =>
+  raw.trim().startsWith(ENCRYPTED_BACKUP_PREFIX);
 
 export const generatePQKeypair = async (): Promise<StoredPQKeypair> => {
   const edPair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
@@ -210,17 +221,142 @@ export const importSecretBackup = async (
   return kp;
 };
 
-const TRANSFER_HASH_PREFIX = "import=";
+// =============================================================================
+// Local-Only Encrypted Device Transfer (PBKDF2-SHA-256 + AES-256-GCM)
+// Private keys never touch the server — encrypted & decrypted strictly in-browser.
+// =============================================================================
 
-export const buildTransferUrl = (
+/**
+ * Generates a 60-bit random transfer passphrase formatted as `xxxx-xxxx-xxxx`
+ * using 32 unambiguous lowercase alphanumeric characters (no 0, 1, l, o).
+ */
+export const generateTransferPassphrase = (): string => {
+  const bytes = new Uint8Array(12);
+  crypto.getRandomValues(bytes);
+  let raw = "";
+  for (let i = 0; i < bytes.length; i++) {
+    raw += PASSPHRASE_ALPHABET[bytes[i] & 31];
+  }
+  return `${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}`;
+};
+
+const deriveTransferAesKey = async (
+  passphrase: string,
+  salt: Uint8Array<ArrayBuffer>,
+  usage: "encrypt" | "decrypt",
+): Promise<CryptoKey> => {
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(passphrase),
+    { name: "PBKDF2" },
+    false,
+    ["deriveKey"],
+  );
+  return crypto.subtle.deriveKey(
+    {
+      name: "PBKDF2",
+      hash: "SHA-256",
+      salt,
+      iterations: TRANSFER_PBKDF2_ITERATIONS,
+    },
+    keyMaterial,
+    { name: "AES-GCM", length: 256 },
+    false,
+    [usage],
+  );
+};
+
+export const encryptSecretBackup = async (
+  kp: StoredPQKeypair,
+  passphrase: string,
+): Promise<string> => {
+  const secret = passphrase.trim();
+  if (secret.length < MIN_TRANSFER_PASSPHRASE_LENGTH) {
+    throw new Error(
+      `Passphrase must be at least ${MIN_TRANSFER_PASSPHRASE_LENGTH} characters.`,
+    );
+  }
+  const salt = new Uint8Array(new ArrayBuffer(TRANSFER_SALT_BYTES));
+  const iv = new Uint8Array(new ArrayBuffer(TRANSFER_IV_BYTES));
+  crypto.getRandomValues(salt);
+  crypto.getRandomValues(iv);
+
+  const key = await deriveTransferAesKey(secret, salt, "encrypt");
+  const plaintext = new TextEncoder().encode(formatSecretBackup(kp));
+  const ciphertext = new Uint8Array(
+    await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData: TRANSFER_AAD },
+      key,
+      plaintext,
+    ),
+  );
+
+  return `${ENCRYPTED_BACKUP_PREFIX}${base64UrlEncode(salt)}.${base64UrlEncode(iv)}.${base64UrlEncode(ciphertext)}`;
+};
+
+export const decryptSecretBackup = async (
+  raw: string,
+  passphrase: string,
+): Promise<StoredPQKeypair> => {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith(ENCRYPTED_BACKUP_PREFIX)) {
+    throw new Error("Invalid encrypted backup format.");
+  }
+  const secret = passphrase.trim();
+  if (!secret) {
+    throw new Error("Enter the transfer passphrase to unlock this key.");
+  }
+
+  const parts = trimmed.slice(ENCRYPTED_BACKUP_PREFIX.length).split(".");
+  if (parts.length !== 3) {
+    throw new Error("Corrupted encrypted transfer payload.");
+  }
+
+  let salt: Uint8Array<ArrayBuffer>;
+  let iv: Uint8Array<ArrayBuffer>;
+  let ciphertext: Uint8Array<ArrayBuffer>;
+  try {
+    salt = base64UrlDecode(parts[0]);
+    iv = base64UrlDecode(parts[1]);
+    ciphertext = base64UrlDecode(parts[2]);
+  } catch {
+    throw new Error("Corrupted encrypted transfer payload.");
+  }
+
+  if (
+    salt.byteLength !== TRANSFER_SALT_BYTES ||
+    iv.byteLength !== TRANSFER_IV_BYTES ||
+    ciphertext.byteLength < 16
+  ) {
+    throw new Error("Corrupted encrypted transfer payload.");
+  }
+
+  try {
+    const key = await deriveTransferAesKey(secret, salt, "decrypt");
+    const plainBuf = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv, additionalData: TRANSFER_AAD },
+      key,
+      ciphertext,
+    );
+    const decoded = new TextDecoder().decode(plainBuf);
+    return await parseSecretBackup(decoded);
+  } catch {
+    throw new Error("Wrong passphrase or corrupted encrypted key.");
+  }
+};
+
+export const buildEncryptedTransferUrl = async (
   origin: string,
   kp: StoredPQKeypair,
-): string =>
-  `${origin.replace(/\/+$/, "")}/#${TRANSFER_HASH_PREFIX}${encodeURIComponent(
-    formatSecretBackup(kp),
+  passphrase: string,
+): Promise<string> => {
+  const encrypted = await encryptSecretBackup(kp, passphrase);
+  return `${origin.replace(/\/+$/, "")}/#${TRANSFER_HASH_PREFIX}${encodeURIComponent(
+    encrypted,
   )}`;
+};
 
-export const extractImportSecretFromHash = (hash: string): string | null => {
+export const extractImportPayloadFromHash = (hash: string): string | null => {
   const cleaned = hash.replace(/^#/, "").trim();
   if (!cleaned.startsWith(TRANSFER_HASH_PREFIX)) return null;
   const rawValue = cleaned.slice(TRANSFER_HASH_PREFIX.length);
@@ -280,36 +416,4 @@ export const signMessageWithKeypair = async (
   const pqSigB64 = base64UrlEncode(pqSigBytes);
 
   return `pq1:${edSigB64}.${pqSigB64}`;
-};
-
-/**
- * Generates a fresh 160-bit Base32 TOTP secret compatible with Google Authenticator,
- * Apple Passwords, 1Password, Microsoft Authenticator, Authy, and Bitwarden.
- */
-export const generateTotpSecretBase32 = (): string => {
-  const bytes = new Uint8Array(20);
-  crypto.getRandomValues(bytes);
-  let bits = 0;
-  let value = 0;
-  let out = "";
-  for (let i = 0; i < bytes.length; i++) {
-    value = (value << 8) | bytes[i];
-    bits += 8;
-    while (bits >= 5) {
-      out += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
-      bits -= 5;
-    }
-  }
-  if (bits > 0) {
-    out += BASE32_ALPHABET[(value << (5 - bits)) & 31];
-  }
-  return out;
-};
-
-export const buildOtpAuthUri = (
-  secretBase32: string,
-  accountLabel: string,
-): string => {
-  const safeLabel = accountLabel.replace(/[:\s]+/g, "").slice(0, 32) || "identity";
-  return `otpauth://totp/NoAuth:${encodeURIComponent(safeLabel)}?secret=${encodeURIComponent(secretBase32)}&issuer=NoAuth&algorithm=SHA1&digits=6&period=30`;
 };

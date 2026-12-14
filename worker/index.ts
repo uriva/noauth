@@ -6,16 +6,13 @@ import {
   buildUnifiedKeyResponse,
   createChatProofLink,
   createChatVerificationRequest,
-  enrollAuthenticatorVault,
   getChatVerificationById,
   getChatVerificationIdByShortCode,
   loadRowsByPublicKey,
-  loadVaultByPublicKey,
   proveChatVerificationRequest,
   registerDeveloperApiKey,
   resolveIdentity,
   unlinkSignedIdentity,
-  unlockWithAuthenticatorVault,
   verifyAndIndexProfile,
   verifyChallengeSignature,
 } from "./lib/identityService";
@@ -38,9 +35,6 @@ const getOrigin = (c: Context<{ Bindings: Env }>): string => {
   const u = new URL(c.req.url);
   return u.origin;
 };
-
-const getVaultEncryptionKey = (c: Context<{ Bindings: Env }>): string | null =>
-  c.env.VAULT_ENCRYPTION_KEY?.trim() || null;
 
 const extractApiKeyFromRequest = (
   c: Context<{ Bindings: Env }>,
@@ -230,11 +224,8 @@ export const createApp = (options?: {
       );
     }
 
-    const [rows, vault] = await Promise.all([
-      loadRowsByPublicKey(c.env.DB, normalized),
-      loadVaultByPublicKey(c.env.DB, normalized),
-    ]);
-    return c.json(buildUnifiedKeyResponse(normalized, rows, getOrigin(c), vault));
+    const rows = await loadRowsByPublicKey(c.env.DB, normalized);
+    return c.json(buildUnifiedKeyResponse(normalized, rows, getOrigin(c)));
   };
 
   app.get("/api/key/:publicKey", handleKeyLookup);
@@ -303,7 +294,7 @@ export const createApp = (options?: {
   app.post("/api/v1/verify", handleVerifySignature);
 
   // ===========================================================================
-  // First-Party Web UI Endpoints (user setup, /auth, Authenticator app, explorer)
+  // First-Party Web UI Endpoints (user setup, /auth, explorer)
   // ===========================================================================
 
   app.post("/api/web/verify-profile", async (c) => {
@@ -361,111 +352,6 @@ export const createApp = (options?: {
     return c.json(result);
   });
 
-  app.post("/api/web/totp/enroll", async (c) => {
-    const vaultKey = getVaultEncryptionKey(c);
-    if (!vaultKey) {
-      return c.json(
-        { ok: false, error: "Authenticator vault encryption is not configured." },
-        503,
-      );
-    }
-
-    const body = await c.req
-      .json<{
-        publicKey?: string;
-        fullPublicKey?: string;
-        secretBackup?: string;
-        totpSecretBase32?: string;
-        code?: string;
-        timestamp?: number;
-        signature?: string;
-      }>()
-      .catch(() => null);
-
-    if (
-      !body?.publicKey ||
-      !body?.fullPublicKey ||
-      !body?.secretBackup ||
-      !body?.totpSecretBase32 ||
-      !body?.code ||
-      typeof body?.timestamp !== "number" ||
-      !body?.signature
-    ) {
-      return c.json(
-        {
-          ok: false,
-          error: "Missing required Authenticator enrollment parameters.",
-        },
-        400,
-      );
-    }
-
-    const result = await enrollAuthenticatorVault(c.env.DB, {
-      publicKey: body.publicKey,
-      fullPublicKey: body.fullPublicKey,
-      secretBackup: body.secretBackup,
-      totpSecretBase32: body.totpSecretBase32,
-      code: body.code,
-      timestamp: body.timestamp,
-      signature: body.signature,
-      vaultEncryptionKey: vaultKey,
-    });
-
-    if (!result.ok) {
-      return c.json(result, 400);
-    }
-    return c.json(result);
-  });
-
-  app.post("/api/web/totp/unlock", async (c) => {
-    const vaultKey = getVaultEncryptionKey(c);
-    if (!vaultKey) {
-      return c.json(
-        { ok: false, error: "Authenticator vault encryption is not configured." },
-        503,
-      );
-    }
-
-    const body = await c.req
-      .json<{
-        platform?: string;
-        handle?: string;
-        publicKey?: string;
-        code?: string;
-      }>()
-      .catch(() => null);
-
-    if (!body?.code) {
-      return c.json(
-        { ok: false, error: "Enter the 6-digit code from your Authenticator app." },
-        400,
-      );
-    }
-
-    let platform = undefined;
-    if (body.platform) {
-      const parsed = parsePlatform(body.platform);
-      if (!parsed) {
-        return c.json({ ok: false, error: "Unsupported platform." }, 400);
-      }
-      platform = parsed;
-    }
-
-    const result = await unlockWithAuthenticatorVault(c.env.DB, {
-      platform,
-      handle: body.handle,
-      publicKey: body.publicKey,
-      code: body.code,
-      origin: getOrigin(c),
-      vaultEncryptionKey: vaultKey,
-    });
-
-    if (!result.ok) {
-      return c.json({ ok: false, error: result.error }, result.status);
-    }
-    return c.json(result);
-  });
-
   app.get("/api/web/key/:publicKey", async (c) => {
     if (!isSameOriginWebRequest(c)) {
       return c.json(
@@ -483,11 +369,8 @@ export const createApp = (options?: {
       return c.json({ ok: false, error: "Invalid publicKey." }, 400);
     }
 
-    const [rows, vault] = await Promise.all([
-      loadRowsByPublicKey(c.env.DB, normalized),
-      loadVaultByPublicKey(c.env.DB, normalized),
-    ]);
-    return c.json(buildUnifiedKeyResponse(normalized, rows, getOrigin(c), vault));
+    const rows = await loadRowsByPublicKey(c.env.DB, normalized);
+    return c.json(buildUnifiedKeyResponse(normalized, rows, getOrigin(c)));
   });
 
   app.get("/api/web/lookup/:platform/:handle", async (c) => {

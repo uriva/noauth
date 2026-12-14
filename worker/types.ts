@@ -30,19 +30,6 @@ export interface IdentityRow {
   last_checked_at: number;
 }
 
-export interface AuthenticatorVaultRow {
-  public_key: string;
-  algorithm: KeyAlgorithm;
-  full_public_key: string;
-  totp_secret_enc: string;
-  secret_backup_enc: string;
-  last_used_step: number | null;
-  failed_attempts: number;
-  locked_until: number | null;
-  created_at: number;
-  updated_at: number;
-}
-
 export interface ApiKeyRow {
   id: string;
   email: string;
@@ -94,7 +81,6 @@ export interface UnifiedKeyIdentityResponse {
   algorithm: KeyAlgorithm;
   postQuantum: boolean;
   bioTag: string;
-  hasAuthenticator: boolean;
   primaryPlatform: Platform | null;
   profiles: PublicLinkedProfile[];
 }
@@ -137,7 +123,6 @@ export interface PublicChatVerification {
   context: string | null;
   challenge: string;
   profileAlreadyOnNoAuth: boolean;
-  profileHasAuthenticator: boolean;
   verifiedPublicKey: string | null;
   verifiedAlgorithm: KeyAlgorithm | null;
   postQuantum: boolean;
@@ -156,7 +141,6 @@ export interface Env {
   DB: D1Database;
   ASSETS?: Fetcher;
   SCRAPECREATORS_API_KEY?: string;
-  VAULT_ENCRYPTION_KEY?: string;
   PUBLIC_BASE_URL?: string;
   DATAIMPULSE_LOGIN?: string;
   DATAIMPULSE_PASSWORD?: string;

@@ -356,8 +356,8 @@ const { verified, postQuantum, algorithm, publicKey, unified } = await res.json(
           <div className="space-y-3">
             <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
               Send users to <span className="font-mono-code">/auth</span> with a
-              random challenge. Returning users sign in with 1 click (or their
-              Authenticator app on a new device) using ML-DSA-65 + Ed25519.
+              random challenge. Returning users sign in with 1 click using their
+              local ML-DSA-65 + Ed25519 key.
             </p>
             <CodeBlock label="typescript · sign-in flow" code={authSnippet} />
             <div className="flex items-center justify-between gap-3 pt-1">

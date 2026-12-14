@@ -1,50 +1,117 @@
 import { useEffect, useState } from "react";
 import QRCode from "qrcode";
-import { Check, Copy, Smartphone } from "lucide-react";
-import { buildTransferUrl, type StoredPQKeypair } from "../lib/clientCrypto";
+import { Check, Copy, Loader2, Lock, RefreshCw, Smartphone, Upload } from "lucide-react";
+import {
+  buildEncryptedTransferUrl,
+  decryptSecretBackup,
+  generateTransferPassphrase,
+  importSecretBackup,
+  isEncryptedSecretBackup,
+  MIN_TRANSFER_PASSPHRASE_LENGTH,
+  saveStoredKeypair,
+  type StoredPQKeypair,
+} from "../lib/clientCrypto";
 
 /**
- * Displays a scannable QR code containing the user's secret key inside the URL
- * fragment (#import=...) so scanning it with a phone camera opens NoAuth and
- * copies the account locally without the secret ever hitting the server.
+ * Generates an AES-256-GCM encrypted QR transfer link strictly locally in the
+ * browser. The ciphertext sits in the URL fragment (#import=noauth_pq_enc1:...)
+ * so neither the plaintext key nor the passphrase ever touches the server.
  */
 export function DeviceTransferPanel({
   keypair,
 }: {
   keypair: StoredPQKeypair;
 }) {
+  const [passphrase, setPassphrase] = useState<string>(() =>
+    generateTransferPassphrase(),
+  );
+  const [transferUrl, setTransferUrl] = useState<string>("");
   const [qrSvg, setQrSvg] = useState<string>("");
+  const [encrypting, setEncrypting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedPass, setCopiedPass] = useState(false);
 
   const origin =
     typeof window !== "undefined"
       ? window.location.origin
       : "https://noauth.uriv.me";
-  const transferUrl = buildTransferUrl(origin, keypair);
+
+  const trimmedPass = passphrase.trim();
+  const isPassValid = trimmedPass.length >= MIN_TRANSFER_PASSPHRASE_LENGTH;
 
   useEffect(() => {
+    if (!isPassValid) {
+      setTransferUrl("");
+      setQrSvg("");
+      setError(
+        `Enter at least ${MIN_TRANSFER_PASSPHRASE_LENGTH} characters for the transfer passphrase.`,
+      );
+      return;
+    }
+
     let cancelled = false;
-    QRCode.toString(transferUrl, {
-      type: "svg",
-      margin: 1,
-      width: 196,
-      errorCorrectionLevel: "M",
-      color: { dark: "#0a0a0a", light: "#ffffff" },
-    })
-      .then((svg) => {
-        if (!cancelled) setQrSvg(svg);
-      })
-      .catch(() => {});
+    setEncrypting(true);
+    setError(null);
+
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const url = await buildEncryptedTransferUrl(
+            origin,
+            keypair,
+            trimmedPass,
+          );
+          if (cancelled) return;
+          const svg = await QRCode.toString(url, {
+            type: "svg",
+            margin: 1,
+            width: 212,
+            errorCorrectionLevel: "L",
+            color: { dark: "#0a0a0a", light: "#ffffff" },
+          });
+          if (cancelled) return;
+          setTransferUrl(url);
+          setQrSvg(svg);
+        } catch (err) {
+          if (!cancelled) {
+            setError(
+              err instanceof Error
+                ? err.message
+                : "Could not encrypt transfer QR.",
+            );
+            setTransferUrl("");
+            setQrSvg("");
+          }
+        } finally {
+          if (!cancelled) setEncrypting(false);
+        }
+      })();
+    }, 150);
+
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [transferUrl]);
+  }, [origin, keypair, trimmedPass, isPassValid]);
 
   const copyTransferLink = async () => {
+    if (!transferUrl) return;
     try {
       await navigator.clipboard.writeText(transferUrl);
       setCopiedLink(true);
       window.setTimeout(() => setCopiedLink(false), 2000);
+    } catch {
+      // ignore
+    }
+  };
+
+  const copyPassphrase = async () => {
+    if (!trimmedPass) return;
+    try {
+      await navigator.clipboard.writeText(trimmedPass);
+      setCopiedPass(true);
+      window.setTimeout(() => setCopiedPass(false), 2000);
     } catch {
       // ignore
     }
@@ -55,45 +122,229 @@ export function DeviceTransferPanel({
       <div className="space-y-1">
         <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-900 dark:text-white">
           <Smartphone className="w-3.5 h-3.5" />
-          <span>Copy account to mobile</span>
+          <span>Transfer key to another device (encrypted QR)</span>
         </div>
         <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-          Scan with your phone&apos;s camera to open NoAuth with this account.
-          Your secret stays in the link fragment and is never sent to the
-          server.
+          Created locally in your browser. Your key is encrypted with
+          AES-256-GCM (PBKDF2-SHA-256) inside the QR fragment and never sent to
+          the server.
         </p>
       </div>
 
-      <div className="flex flex-col sm:flex-row items-center gap-4">
-        <div
-          className="w-[196px] h-[196px] rounded-2xl bg-white p-2 border border-neutral-200 shrink-0 flex items-center justify-center overflow-hidden"
-          dangerouslySetInnerHTML={{ __html: qrSvg }}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between gap-2 text-[11px] text-neutral-500 dark:text-neutral-400">
+          <span className="inline-flex items-center gap-1 font-medium">
+            <Lock className="w-3 h-3" />
+            <span>Transfer passphrase (enter on the other device)</span>
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={copyPassphrase}
+              className="inline-flex items-center gap-1 font-medium text-neutral-700 hover:text-black dark:text-neutral-300 dark:hover:text-white cursor-pointer"
+            >
+              {copiedPass ? (
+                <>
+                  <Check className="w-3 h-3 text-emerald-500" />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3 h-3" />
+                  <span>Copy</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setPassphrase(generateTransferPassphrase())}
+              className="inline-flex items-center gap-1 font-medium text-neutral-700 hover:text-black dark:text-neutral-300 dark:hover:text-white cursor-pointer"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>New</span>
+            </button>
+          </div>
+        </div>
+        <input
+          type="text"
+          value={passphrase}
+          onChange={(e) => setPassphrase(e.target.value)}
+          spellCheck={false}
+          autoCapitalize="none"
+          placeholder="At least 8 characters"
+          className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#0b0b0b] border border-neutral-200 dark:border-neutral-800 font-mono-code text-xs tracking-wider text-neutral-900 dark:text-neutral-100 focus:outline-none focus:border-black dark:focus:border-white"
         />
+      </div>
+
+      {error && (
+        <p className="text-xs text-rose-600 dark:text-rose-400 leading-snug">
+          {error}
+        </p>
+      )}
+
+      <div className="flex flex-col sm:flex-row items-center gap-4">
+        <div className="w-[212px] h-[212px] rounded-2xl bg-white p-2 border border-neutral-200 shrink-0 flex items-center justify-center overflow-hidden">
+          {encrypting ? (
+            <Loader2 className="w-5 h-5 animate-spin text-neutral-400" />
+          ) : qrSvg ? (
+            <div
+              className="w-full h-full"
+              dangerouslySetInnerHTML={{ __html: qrSvg }}
+            />
+          ) : (
+            <span className="text-[11px] text-neutral-400 text-center px-3">
+              Set a passphrase above to generate the encrypted QR
+            </span>
+          )}
+        </div>
 
         <div className="flex-1 w-full space-y-2.5 min-w-0">
-          <p className="text-[11px] text-amber-700 dark:text-amber-400 leading-relaxed">
-            Keep this QR private. Anyone who scans it gets full access to this
-            account.
+          <ol className="text-[11px] text-neutral-600 dark:text-neutral-300 space-y-1.5 list-decimal pl-4 leading-relaxed">
+            <li>Scan this QR with your other device&apos;s camera.</li>
+            <li>Enter the passphrase above to decrypt the key locally.</li>
+          </ol>
+          <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
+            The QR holds ciphertext only — without the passphrase, scanning it
+            reveals nothing.
           </p>
           <button
             type="button"
+            disabled={!transferUrl || encrypting}
             onClick={copyTransferLink}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-neutral-300 dark:border-neutral-700 hover:border-black dark:hover:border-white text-xs font-medium transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-neutral-300 dark:border-neutral-700 hover:border-black dark:hover:border-white text-xs font-medium transition-colors disabled:opacity-50 cursor-pointer"
           >
             {copiedLink ? (
               <>
                 <Check className="w-3.5 h-3.5 text-emerald-500" />
-                <span>Transfer link copied</span>
+                <span>Encrypted link copied</span>
               </>
             ) : (
               <>
                 <Copy className="w-3.5 h-3.5" />
-                <span>Copy transfer link</span>
+                <span>Copy encrypted link</span>
               </>
             )}
           </button>
         </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * Local-only key import form supporting both encrypted backups (`noauth_pq_enc1:...`
+ * or full encrypted transfer URLs) and raw backups (`noauth_pq_sk:...`).
+ */
+export function KeyImportForm({
+  onImported,
+  placeholder = "Paste encrypted link, noauth_pq_enc1:..., or noauth_pq_sk:...",
+}: {
+  onImported: (kp: StoredPQKeypair) => void;
+  placeholder?: string;
+}) {
+  const [rawInput, setRawInput] = useState("");
+  const [passphrase, setPassphrase] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const normalizedPayload = (() => {
+    const trimmed = rawInput.trim();
+    const hashIdx = trimmed.indexOf("#import=");
+    if (hashIdx !== -1) {
+      const fragment = trimmed.slice(hashIdx + "#import=".length);
+      try {
+        return decodeURIComponent(fragment).trim();
+      } catch {
+        return fragment.trim();
+      }
+    }
+    return trimmed;
+  })();
+
+  const needsPassphrase = isEncryptedSecretBackup(normalizedPayload);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setBusy(true);
+    try {
+      const kp = needsPassphrase
+        ? await decryptSecretBackup(normalizedPayload, passphrase)
+        : await importSecretBackup(normalizedPayload);
+      if (needsPassphrase) saveStoredKeypair(kp);
+      setRawInput("");
+      setPassphrase("");
+      onImported(kp);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not import secret key.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form onSubmit={handleSubmit} className="space-y-2">
+      <div className="flex gap-2">
+        <input
+          type="password"
+          value={rawInput}
+          onChange={(e) => {
+            setRawInput(e.target.value);
+            setError(null);
+          }}
+          placeholder={placeholder}
+          required
+          className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-white dark:bg-[#0b0b0b] border border-neutral-200 dark:border-neutral-800 font-mono-code text-xs text-neutral-900 dark:text-neutral-100 placeholder:font-sans placeholder:text-neutral-400 dark:placeholder:text-neutral-600 focus:outline-none focus:border-black dark:focus:border-white"
+        />
+        {!needsPassphrase && (
+          <button
+            type="submit"
+            disabled={busy}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-black text-white dark:bg-white dark:text-[#0a0a0a] text-xs font-medium cursor-pointer disabled:opacity-60 shrink-0"
+          >
+            {busy ? (
+              <Loader2 className="w-3 h-3 animate-spin" />
+            ) : (
+              <Upload className="w-3 h-3" />
+            )}
+            <span>Import</span>
+          </button>
+        )}
+      </div>
+
+      {needsPassphrase && (
+        <div className="flex gap-2 animate-fade-in">
+          <input
+            type="password"
+            value={passphrase}
+            onChange={(e) => {
+              setPassphrase(e.target.value);
+              setError(null);
+            }}
+            placeholder="Transfer passphrase"
+            required
+            className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-white dark:bg-[#0b0b0b] border border-neutral-200 dark:border-neutral-800 font-mono-code text-xs text-neutral-900 dark:text-neutral-100 placeholder:font-sans placeholder:text-neutral-400 dark:placeholder:text-neutral-600 focus:outline-none focus:border-black dark:focus:border-white"
+          />
+          <button
+            type="submit"
+            disabled={busy}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-black text-white dark:bg-white dark:text-[#0a0a0a] text-xs font-medium cursor-pointer disabled:opacity-60 shrink-0"
+          >
+            {busy ? (
+              <Loader2 className="w-3 h-3 animate-spin" />
+            ) : (
+              <Lock className="w-3 h-3" />
+            )}
+            <span>Decrypt &amp; import</span>
+          </button>
+        </div>
+      )}
+
+      {error && (
+        <p className="text-xs text-rose-600 dark:text-rose-400">{error}</p>
+      )}
+    </form>
   );
 }

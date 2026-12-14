@@ -7,27 +7,20 @@ import {
   KeyRound,
   Loader2,
   Plus,
-  QrCode,
   RefreshCw,
   ShieldCheck,
   Smartphone,
   Trash2,
-  Upload,
 } from "lucide-react";
 import {
   formatBioTag,
   formatSecretBackup,
   generatePQKeypair,
-  importSecretBackup,
   saveStoredKeypair,
   signMessageWithKeypair,
   type StoredPQKeypair,
 } from "../lib/clientCrypto";
-import {
-  AuthenticatorPairPanel,
-  AuthenticatorUnlockForm,
-} from "./AuthenticatorPanel";
-import { DeviceTransferPanel } from "./DeviceTransferPanel";
+import { DeviceTransferPanel, KeyImportForm } from "./DeviceTransferPanel";
 import {
   ALL_PLATFORMS,
   isPostOnlyPlatform,
@@ -102,11 +95,8 @@ export function VerifyFlow({
   unifiedRef.current = unified;
 
   // Progressive disclosure drawers
-  const [drawer, setDrawer] = useState<
-    "none" | "transfer" | "pair" | "unlock" | "backup"
-  >("none");
+  const [drawer, setDrawer] = useState<"none" | "transfer" | "backup">("none");
   const [copiedSecret, setCopiedSecret] = useState(false);
-  const [importInput, setImportInput] = useState("");
   const [keyError, setKeyError] = useState<string | null>(null);
   const [unlinkingKey, setUnlinkingKey] = useState<string | null>(null);
   const [unlinkError, setUnlinkError] = useState<string | null>(null);
@@ -142,7 +132,7 @@ export function VerifyFlow({
   const meta = platform ? PLATFORM_META[platform] : null;
   const linkedProfiles = unified?.profiles ?? [];
 
-  const toggleDrawer = (next: "transfer" | "pair" | "unlock" | "backup") => {
+  const toggleDrawer = (next: "transfer" | "backup") => {
     setDrawer((cur) => (cur === next ? "none" : next));
     setKeyError(null);
   };
@@ -188,22 +178,6 @@ export function VerifyFlow({
     }
   };
 
-  const handleImportSecret = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setKeyError(null);
-    try {
-      const imported = await importSecretBackup(importInput);
-      onKeypairChange(imported);
-      setImportInput("");
-      setDrawer("none");
-      setGlobalNotice("Imported your post-quantum identity keypair.");
-    } catch (err) {
-      setKeyError(
-        err instanceof Error ? err.message : "Could not import secret key.",
-      );
-    }
-  };
-
   const mergeUnified = (incoming: UnifiedIdentity): UnifiedIdentity => {
     const prev = unifiedRef.current;
     if (!prev || prev.publicKey !== incoming.publicKey) {
@@ -218,7 +192,6 @@ export function VerifyFlow({
     }
     const merged: UnifiedIdentity = {
       ...incoming,
-      hasAuthenticator: incoming.hasAuthenticator || prev.hasAuthenticator,
       profiles: Array.from(byId.values()).sort(
         (a, b) => a.verifiedAt - b.verifiedAt,
       ),
@@ -296,10 +269,6 @@ export function VerifyFlow({
           ? `Verified ${data.identity?.display || targetMeta.label}! You can delete that temporary post now.`
           : `Verified ${data.identity?.display || targetMeta.label}! Keep the tag in your bio so apps can verify you live.`,
       );
-      // Prompt Authenticator QR pairing gently once their first profile is verified
-      if (!merged.hasAuthenticator && !compact) {
-        setDrawer("pair");
-      }
     } catch {
       updateTask(targetPlatform, {
         error: "Network error while checking your profile.",
@@ -395,58 +364,6 @@ export function VerifyFlow({
             directly with family &amp; friends to verify you without social
             media.
           </p>
-        )}
-
-        <div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-neutral-500 dark:text-neutral-400">
-          <button
-            type="button"
-            onClick={() => toggleDrawer("unlock")}
-            className="ml-auto underline underline-offset-2 hover:text-black dark:hover:text-white cursor-pointer"
-          >
-            {compact
-              ? "Restore existing account"
-              : "Already have an account? Restore with Authenticator"}
-          </button>
-        </div>
-
-        {drawer === "unlock" && (
-          <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0b0b0b] p-3.5 space-y-3 animate-fade-in">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-900 dark:text-white">
-                <Smartphone className="w-3.5 h-3.5" />
-                <span>Restore account with Authenticator app</span>
-              </span>
-              <button
-                type="button"
-                onClick={() => setDrawer("none")}
-                className="text-[11px] text-neutral-400 hover:text-black dark:hover:text-white cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-            <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
-              Use this if you already set up NoAuth on another device and paired
-              an Authenticator app. Or scan the{" "}
-              <span className="font-medium text-neutral-700 dark:text-neutral-300">
-                Copy to mobile
-              </span>{" "}
-              QR on your other device.
-            </p>
-            <AuthenticatorUnlockForm
-              onUnlocked={({
-                keypair: unlockedKp,
-                unified: unlockedUnified,
-              }) => {
-                onKeypairChange(unlockedKp);
-                unifiedRef.current = unlockedUnified;
-                onUnifiedChange(unlockedUnified);
-                setDrawer("none");
-                setGlobalNotice(
-                  "Restored your account via Authenticator app!",
-                );
-              }}
-            />
-          </div>
         )}
       </div>
 
@@ -610,7 +527,7 @@ export function VerifyFlow({
         )}
       </div>
 
-      {/* Progressive disclosure bar: Copy to mobile QR / Authenticator App QR / Secret backup */}
+      {/* Progressive disclosure bar: Encrypted QR transfer / Local key backup */}
       <div className="pt-3 border-t border-neutral-100 dark:border-neutral-800/80 space-y-3">
         <div className="flex flex-wrap items-center gap-2">
           <button
@@ -623,27 +540,7 @@ export function VerifyFlow({
             }`}
           >
             <Smartphone className="w-3.5 h-3.5" />
-            <span>Copy to mobile</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => toggleDrawer("pair")}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-medium transition-colors cursor-pointer ${
-              drawer === "pair"
-                ? "border-black dark:border-white text-black dark:text-white"
-                : "border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:border-black dark:hover:border-white"
-            }`}
-          >
-            <QrCode className="w-3.5 h-3.5" />
-            <span>
-              {unified?.hasAuthenticator
-                ? "Authenticator paired"
-                : "Scan with Authenticator app"}
-            </span>
-            {unified?.hasAuthenticator && (
-              <Check className="w-3 h-3 text-emerald-500" />
-            )}
+            <span>Transfer via encrypted QR</span>
           </button>
 
           <button
@@ -655,7 +552,7 @@ export function VerifyFlow({
                 : "border-neutral-200 dark:border-neutral-800 text-neutral-500 dark:text-neutral-400 hover:text-black dark:hover:text-white"
             }`}
           >
-            <span>Key backup</span>
+            <span>Key backup &amp; import</span>
             <ChevronDown
               className={`w-3 h-3 transition-transform ${
                 drawer === "backup" ? "rotate-180" : ""
@@ -665,14 +562,6 @@ export function VerifyFlow({
         </div>
 
         {drawer === "transfer" && <DeviceTransferPanel keypair={keypair} />}
-
-        {drawer === "pair" && (
-          <AuthenticatorPairPanel
-            keypair={keypair}
-            unified={unified}
-            onPaired={() => onRefreshUnified?.(keypair.publicKey)}
-          />
-        )}
 
         {drawer === "backup" && (
           <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-[#141414] p-4 space-y-3 animate-fade-in">
@@ -704,22 +593,13 @@ export function VerifyFlow({
               </button>
             </div>
 
-            <form onSubmit={handleImportSecret} className="flex gap-2">
-              <input
-                type="password"
-                value={importInput}
-                onChange={(e) => setImportInput(e.target.value)}
-                placeholder="Paste noauth_pq_sk:... from another device"
-                className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-white dark:bg-[#0b0b0b] border border-neutral-200 dark:border-neutral-800 font-mono-code text-xs text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-600 focus:outline-none focus:border-black dark:focus:border-white"
-              />
-              <button
-                type="submit"
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-black text-white dark:bg-white dark:text-[#0a0a0a] text-xs font-medium cursor-pointer shrink-0"
-              >
-                <Upload className="w-3 h-3" />
-                <span>Import</span>
-              </button>
-            </form>
+            <KeyImportForm
+              onImported={(imported) => {
+                onKeypairChange(imported);
+                setDrawer("none");
+                setGlobalNotice("Imported your post-quantum identity keypair.");
+              }}
+            />
 
             {keyError && (
               <p className="text-xs text-rose-600 dark:text-rose-400">

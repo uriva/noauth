@@ -9,17 +9,17 @@ Live at [https://noauth.uriv.me](https://noauth.uriv.me) — open source (MIT) a
 NoAuth turns your existing **Instagram, X/Twitter, Facebook, or LinkedIn** bio (or a public post) into a verifiable, post-quantum identity—no OAuth apps, passwords, or vendor lock-in.
 
 - **Post-quantum hybrid cryptography (`ML-DSA-65` + `Ed25519`):** Generates a hybrid NIST FIPS 204 ML-DSA-65 + Ed25519 keypair locally in the browser and binds it via a compact 54-character bio tag (`noauth:pq1:<43-char-sha256>`). Both signatures must verify.
-- **Authenticator app QR pairing (RFC 6238 TOTP):** Scan a standard QR code with Google Authenticator, Apple Passwords, 1Password, Authy, or Bitwarden to unlock your encrypted post-quantum key backup on any phone or browser (`AES-256-GCM` + `HKDF-SHA-256`, replay-protected, 5-attempt lockout).
+- **Strictly local keys & encrypted QR transfer:** Private keys stay on your device and never touch the server. To move your key to another device, the browser generates an `AES-256-GCM` (`PBKDF2-SHA-256`, 600k iterations) encrypted QR code locally inside a URL fragment (`#import=noauth_pq_enc1:...`) unlocked with a one-time transfer passphrase on the receiving device.
 - **Drop-in `/auth` sign-in:** Redirect or open a popup to `https://noauth.uriv.me/auth` with a challenge and verify the returned signature + social identity in one API call.
 - **Auth only — zero profile data:** NoAuth returns only cryptographic authentication status (`authenticated`, `publicKey`, `algorithm`, `postQuantum`, and verified `(platform, handle)` bindings). It never stores or exposes scraped bios, names, photos, or posts.
 
 ## Use cases
 
-- **Prove it's really you — beat voice cloning & deepfakes:** AI can clone a familiar voice from seconds of audio, spoof caller ID, or deepfake a video call. Open [https://noauth.uriv.me](https://noauth.uriv.me), create a one-time check, and either send the link or read the 6-digit code aloud on the call. Only the real person holding their cryptographic key (or Authenticator app) can confirm—either via their linked social profile or, for family and friends without social media, directly against a saved personal `noauth:pq1:...` key.
+- **Prove it's really you — beat voice cloning & deepfakes:** AI can clone a familiar voice from seconds of audio, spoof caller ID, or deepfake a video call. Open [https://noauth.uriv.me](https://noauth.uriv.me), create a one-time check, and either send the link or read the 6-digit code aloud on the call. Only the real person holding their local cryptographic key can confirm—either via their linked social profile or, for family and friends without social media, directly against a saved personal `noauth:pq1:...` key.
 - **Verify who you're talking to on WhatsApp or DMs:** Anyone (zero technical knowledge needed) can open [https://noauth.uriv.me](https://noauth.uriv.me) and send a one-time verification link (`/v/:id`). Only the real owner of the Instagram, X, Facebook, or LinkedIn profile can confirm it, and the checker's screen updates live.
 - **Prevent abuse of freemium services:** Give users a free tier or free quota without getting abused by fake and disposable emails. Tying accounts to real social profiles (Instagram, X/Twitter, Facebook, or LinkedIn) makes farming free quotas far harder than spinning up throwaway email addresses—without requiring credit cards or phone numbers.
-- **Verify social handles without OAuth gatekeepers:** Let users prove they own an Instagram, X/Twitter, Facebook, or LinkedIn profile (for apps like [Crush](https://crush.uriv.me), creator tools, or peer-to-peer networks) without applying for OAuth apps, paying for API tiers, or relying on centralized login providers.
-- **Portable, passwordless sign-in:** Users link one or more social handles under a single post-quantum key and sign in anywhere with one click or their Authenticator app—no passwords, vendor lock-in, or stored profile data.
+- **Verify social handles without OAuth gatekeepers:** Let users prove they own an Instagram, X, Facebook, or LinkedIn profile (for apps like [Crush](https://crush.uriv.me), creator tools, or peer-to-peer networks) without applying for OAuth apps, paying for API tiers, or relying on centralized login providers.
+- **Portable, passwordless sign-in:** Users link one or more social handles under a single post-quantum key and sign in anywhere with one click—no passwords, vendor lock-in, server-side key custody, or stored profile data.
 
 ## API
 
@@ -59,10 +59,8 @@ bun run test
    ```bash
    bun run db:migrate:remote
    ```
-3. Set the required encryption secret for the Authenticator vault (and optionally `SCRAPECREATORS_API_KEY` for higher Instagram/Facebook/LinkedIn scrape reliability):
+3. (Optional) Set `SCRAPECREATORS_API_KEY` for higher Instagram/Facebook/LinkedIn scrape reliability:
    ```bash
-   bunx wrangler secret put VAULT_ENCRYPTION_KEY
-   # Optional:
    bunx wrangler secret put SCRAPECREATORS_API_KEY
    ```
 4. Deploy:

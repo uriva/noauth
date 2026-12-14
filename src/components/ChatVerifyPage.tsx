@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   AlertCircle,
   ArrowLeft,
@@ -17,13 +17,10 @@ import {
   RefreshCw,
   Share2,
   ShieldCheck,
-  Smartphone,
   Sun,
-  Upload,
   X,
 } from "lucide-react";
 import {
-  importSecretBackup,
   signMessageWithKeypair,
   type StoredPQKeypair,
 } from "../lib/clientCrypto";
@@ -36,7 +33,7 @@ import {
   saveTrustedKey,
   type TrustedKeyEntry,
 } from "../lib/trustedKeys";
-import { AuthenticatorUnlockForm } from "./AuthenticatorPanel";
+import { KeyImportForm } from "./DeviceTransferPanel";
 import {
   PLATFORM_META,
   PlatformIcon,
@@ -62,7 +59,6 @@ export interface PublicChatVerification {
   context: string | null;
   challenge: string;
   profileAlreadyOnNoAuth: boolean;
-  profileHasAuthenticator: boolean;
   verifiedPublicKey: string | null;
   verifiedAlgorithm: "ml-dsa-65+ed25519" | "ed25519" | null;
   postQuantum: boolean;
@@ -862,7 +858,7 @@ export function ChatCheckCard({
           <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
             For family or friends without social media: paste their{" "}
             <span className="font-mono-code">noauth:pq1:…</span> key once. Only
-            their device or Authenticator app can pass the check.
+            a device holding their local private key can pass the check.
           </p>
 
           {trustedKeys.length > 0 && (
@@ -991,13 +987,7 @@ export function ChatVerifyPage({
   const [justConfirmed, setJustConfirmed] = useState(false);
   const [selectedProfileIdx, setSelectedProfileIdx] = useState(0);
   const [showLinkAnother, setShowLinkAnother] = useState(false);
-  const [onboardTab, setOnboardTab] = useState<"setup" | "authenticator">(
-    "setup",
-  );
-  const [backupInput, setBackupInput] = useState("");
-  const [backupError, setBackupError] = useState<string | null>(null);
-  const [showBackupImport, setShowBackupImport] = useState(false);
-  const onboardDefaultAppliedRef = useRef<string | null>(null);
+  const [onboardTab, setOnboardTab] = useState<"setup" | "import">("setup");
 
   const fetchCheck = useCallback(async (id: string, quiet = false) => {
     if (!quiet) {
@@ -1019,15 +1009,6 @@ export function ChatVerifyPage({
         return;
       }
       setActiveCheck(data.check);
-      if (
-        onboardDefaultAppliedRef.current !== data.check.id &&
-        data.check.status === "pending"
-      ) {
-        onboardDefaultAppliedRef.current = data.check.id;
-        setOnboardTab(
-          data.check.profileHasAuthenticator ? "authenticator" : "setup",
-        );
-      }
     } catch {
       if (!quiet) {
         setLoadError("Network error while loading verification.");
@@ -1180,21 +1161,6 @@ export function ChatVerifyPage({
       );
     } finally {
       setProving(false);
-    }
-  };
-
-  const handleImportSecretForKeyCheck = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBackupError(null);
-    try {
-      const imported = await importSecretBackup(backupInput);
-      onKeypairChange(imported);
-      setBackupInput("");
-      setShowBackupImport(false);
-    } catch (err) {
-      setBackupError(
-        err instanceof Error ? err.message : "Could not import secret backup.",
-      );
     }
   };
 
@@ -1368,7 +1334,7 @@ export function ChatVerifyPage({
                 </h1>
                 <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
                   {isKeyOnlyCheck
-                    ? "The person who sent this check expects a specific NoAuth key. Only the device or Authenticator holding that key can confirm."
+                    ? "The person who sent this check expects a specific NoAuth key. Only a device holding that local private key can confirm."
                     : activeCheck.context
                       ? `${activeCheck.context} will see the profile you confirm.`
                       : "The person who sent this check will see the profile you confirm."}
@@ -1460,63 +1426,16 @@ export function ChatVerifyPage({
                   <section className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] p-5 space-y-4">
                     <div className="rounded-xl bg-neutral-50 dark:bg-[#161616] border border-neutral-200/80 dark:border-neutral-800 px-3 py-2.5 text-xs text-neutral-600 dark:text-neutral-300 leading-relaxed">
                       This browser holds a different key. Open this check on the
-                      device where you set up NoAuth, or unlock your key below
-                      with your Authenticator app.
+                      device where you set up NoAuth, scan its encrypted
+                      transfer QR, or paste your encrypted transfer link /
+                      backup below.
                     </div>
 
-                    <AuthenticatorUnlockForm
-                      initialPublicKey={activeCheck.expectedPublicKey ?? undefined}
-                      onUnlocked={({
-                        keypair: unlockedKp,
-                        unified: unlockedUnified,
-                      }) => {
-                        onKeypairChange(unlockedKp);
-                        onUnifiedChange(unlockedUnified);
+                    <KeyImportForm
+                      onImported={(imported) => {
+                        onKeypairChange(imported);
                       }}
                     />
-
-                    <div className="pt-2 border-t border-neutral-100 dark:border-neutral-800/80 space-y-2.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowBackupImport((v) => !v);
-                          setBackupError(null);
-                        }}
-                        className="text-xs text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white underline underline-offset-2 cursor-pointer"
-                      >
-                        Or paste secret key backup
-                      </button>
-
-                      {showBackupImport && (
-                        <form
-                          onSubmit={handleImportSecretForKeyCheck}
-                          className="space-y-2 animate-fade-in"
-                        >
-                          <div className="flex gap-2">
-                            <input
-                              type="password"
-                              value={backupInput}
-                              onChange={(e) => setBackupInput(e.target.value)}
-                              placeholder="Paste noauth_pq_sk:..."
-                              required
-                              className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-white dark:bg-[#0b0b0b] border border-neutral-200 dark:border-neutral-800 font-mono-code text-xs text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-600 focus:outline-none focus:border-black dark:focus:border-white"
-                            />
-                            <button
-                              type="submit"
-                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-black text-white dark:bg-white dark:text-[#0a0a0a] text-xs font-medium cursor-pointer shrink-0"
-                            >
-                              <Upload className="w-3 h-3" />
-                              <span>Import</span>
-                            </button>
-                          </div>
-                          {backupError && (
-                            <p className="text-xs text-rose-600 dark:text-rose-400">
-                              {backupError}
-                            </p>
-                          )}
-                        </form>
-                      )}
-                    </div>
                   </section>
                 )
               ) : canConfirmNow && matchingLocalProfile ? (
@@ -1641,35 +1560,28 @@ export function ChatVerifyPage({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setOnboardTab("authenticator")}
+                      onClick={() => setOnboardTab("import")}
                       className={`inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-xs font-medium transition-all cursor-pointer ${
-                        onboardTab === "authenticator"
+                        onboardTab === "import"
                           ? "bg-white dark:bg-[#1a1a1a] text-black dark:text-white shadow-xs"
                           : "text-neutral-500 hover:text-black dark:hover:text-white"
                       }`}
                     >
-                      <Smartphone className="w-3 h-3" />
-                      <span>Authenticator</span>
+                      <KeyRound className="w-3 h-3" />
+                      <span>Import key</span>
                     </button>
                   </div>
 
-                  {onboardTab === "authenticator" ? (
+                  {onboardTab === "import" ? (
                     <div className="space-y-2.5">
                       <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                        Already set up NoAuth on another device? Enter your
-                        6-digit Authenticator code to confirm right away.
+                        Already set up NoAuth on another device? Scan its
+                        encrypted transfer QR, or paste your encrypted transfer
+                        link or secret backup below.
                       </p>
-                      <AuthenticatorUnlockForm
-                        initialPlatform={
-                          activeCheck.expectedPlatform ?? undefined
-                        }
-                        initialHandle={activeCheck.expectedHandle ?? undefined}
-                        onUnlocked={({
-                          keypair: unlockedKp,
-                          unified: unlockedUnified,
-                        }) => {
-                          onKeypairChange(unlockedKp);
-                          onUnifiedChange(unlockedUnified);
+                      <KeyImportForm
+                        onImported={(imported) => {
+                          onKeypairChange(imported);
                           setShowLinkAnother(false);
                         }}
                       />

@@ -6,26 +6,28 @@ import {
   ChevronDown,
   Code2,
   Github,
+  KeyRound,
   Loader2,
+  Lock,
   Moon,
   Play,
   Plus,
   ShieldCheck,
-  Smartphone,
   Sun,
   UserCheck,
 } from "lucide-react";
 import {
-  extractImportSecretFromHash,
+  decryptSecretBackup,
+  extractImportPayloadFromHash,
+  isEncryptedSecretBackup,
   loadOrCreateKeypair,
   loadStoredKeypair,
-  parseSecretBackup,
   saveStoredKeypair,
   signMessageWithKeypair,
   type StoredPQKeypair,
 } from "./lib/clientCrypto";
 import { getAuthEntryIntent } from "./lib/intent";
-import { AuthenticatorUnlockForm } from "./components/AuthenticatorPanel";
+import { KeyImportForm } from "./components/DeviceTransferPanel";
 import { ChatCheckCard, ChatVerifyPage } from "./components/ChatVerifyPage";
 import { DocsPage } from "./components/DocsPage";
 import { ExplainerVideoCard } from "./components/ExplainerVideoCard";
@@ -84,6 +86,11 @@ export function App() {
   const [unified, setUnified] = useState<UnifiedIdentity | null>(null);
   const [transferNotice, setTransferNotice] = useState<string | null>(null);
   const [transferError, setTransferError] = useState<string | null>(null);
+  const [pendingEncryptedPayload, setPendingEncryptedPayload] = useState<
+    string | null
+  >(null);
+  const [transferPassphrase, setTransferPassphrase] = useState("");
+  const [decryptingTransfer, setDecryptingTransfer] = useState(false);
   const [pendingTransferKeypair, setPendingTransferKeypair] =
     useState<StoredPQKeypair | null>(null);
 
@@ -135,77 +142,95 @@ export function App() {
     }
   }, [pathname]);
 
+  const applyIncomingKeypair = useCallback(
+    async (incoming: StoredPQKeypair) => {
+      const existingKp = loadStoredKeypair();
+      if (existingKp && existingKp.publicKey === incoming.publicKey) {
+        setTransferError(null);
+        setTransferNotice("This account is already active on this device.");
+        return;
+      }
+      // Only ask for confirmation if the device already holds a verified account.
+      if (existingKp) {
+        try {
+          const checkRes = await fetch(
+            `/api/web/key/${encodeURIComponent(existingKp.publicKey)}`,
+          );
+          if (checkRes.ok) {
+            const existingUnified = (await checkRes.json()) as UnifiedIdentity;
+            if (existingUnified.profiles.length > 0) {
+              setTransferError(null);
+              setPendingTransferKeypair(incoming);
+              return;
+            }
+          }
+        } catch {
+          // If network check fails on a fresh device, proceed with import
+        }
+      }
+      saveStoredKeypair(incoming);
+      setKeypair(incoming);
+      setUnified(null);
+      setTransferError(null);
+      setTransferNotice("Account decrypted and copied to this device.");
+    },
+    [],
+  );
+
+  const handleDecryptTransfer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingEncryptedPayload) return;
+    setTransferError(null);
+    setDecryptingTransfer(true);
+    try {
+      const incoming = await decryptSecretBackup(
+        pendingEncryptedPayload,
+        transferPassphrase,
+      );
+      setPendingEncryptedPayload(null);
+      setTransferPassphrase("");
+      await applyIncomingKeypair(incoming);
+    } catch (err) {
+      setTransferError(
+        err instanceof Error
+          ? err.message
+          : "Wrong passphrase or corrupted transfer QR.",
+      );
+    } finally {
+      setDecryptingTransfer(false);
+    }
+  };
+
   useEffect(() => {
     let cancelled = false;
 
-    const handleIncomingHashImport = async (
-      existingKp: StoredPQKeypair | null,
-    ): Promise<StoredPQKeypair | null> => {
-      if (typeof window === "undefined") return null;
-      const secret = extractImportSecretFromHash(window.location.hash);
-      if (!secret) return null;
+    const captureIncomingHashImport = () => {
+      if (typeof window === "undefined") return;
+      const payload = extractImportPayloadFromHash(window.location.hash);
+      if (!payload) return;
 
-      // Immediately strip the secret fragment from the URL & browser history.
+      // Immediately strip the transfer fragment from the URL & browser history.
       window.history.replaceState(
         null,
         "",
         window.location.pathname + window.location.search,
       );
 
-      try {
-        const incoming = await parseSecretBackup(secret);
-        if (cancelled) return null;
-        if (existingKp && existingKp.publicKey === incoming.publicKey) {
-          setTransferError(null);
-          setTransferNotice("This account is already active on this device.");
-          return existingKp;
-        }
-        // Only ask for confirmation if the device already holds a verified account.
-        if (existingKp) {
-          try {
-            const checkRes = await fetch(
-              `/api/web/key/${encodeURIComponent(existingKp.publicKey)}`,
-            );
-            if (checkRes.ok) {
-              const existingUnified = (await checkRes.json()) as UnifiedIdentity;
-              if (existingUnified.profiles.length > 0) {
-                if (!cancelled) {
-                  setTransferError(null);
-                  setPendingTransferKeypair(incoming);
-                }
-                return existingKp;
-              }
-            }
-          } catch {
-            // If network check fails on a fresh device, proceed with import
-          }
-        }
-        saveStoredKeypair(incoming);
-        if (!cancelled) {
-          setTransferError(null);
-          setTransferNotice("Account copied to this device.");
-        }
-        return incoming;
-      } catch (err) {
-        if (!cancelled) {
-          setTransferError(
-            err instanceof Error
-              ? err.message
-              : "Invalid transfer QR link.",
-          );
-        }
-        return null;
+      if (!isEncryptedSecretBackup(payload)) {
+        setTransferError(
+          "Unencrypted transfer links are not accepted. Generate a fresh encrypted QR on your other device.",
+        );
+        return;
       }
+
+      setTransferError(null);
+      setTransferNotice(null);
+      setTransferPassphrase("");
+      setPendingEncryptedPayload(payload);
     };
 
     const boot = async () => {
-      const storedBefore = loadStoredKeypair();
-      const imported = await handleIncomingHashImport(storedBefore);
-      if (cancelled) return;
-      if (imported) {
-        setKeypair(imported);
-        return;
-      }
+      captureIncomingHashImport();
       try {
         const kp = await loadOrCreateKeypair();
         if (!cancelled) setKeypair(kp);
@@ -220,21 +245,11 @@ export function App() {
       }
     };
 
-    const onHashChange = () => {
-      const current = loadStoredKeypair();
-      void handleIncomingHashImport(current).then((next) => {
-        if (!cancelled && next && next.publicKey !== current?.publicKey) {
-          setKeypair(next);
-          setUnified(null);
-        }
-      });
-    };
-
     void boot();
-    window.addEventListener("hashchange", onHashChange);
+    window.addEventListener("hashchange", captureIncomingHashImport);
     return () => {
       cancelled = true;
-      window.removeEventListener("hashchange", onHashChange);
+      window.removeEventListener("hashchange", captureIncomingHashImport);
     };
   }, []);
 
@@ -362,6 +377,61 @@ export function App() {
       </header>
 
       <main className="w-full max-w-xl mx-auto flex-1 px-6 py-10 space-y-8">
+        {pendingEncryptedPayload && (
+          <form
+            onSubmit={handleDecryptTransfer}
+            className="rounded-2xl border border-neutral-300 dark:border-neutral-700 bg-neutral-50/90 dark:bg-[#141414] p-4 space-y-3 animate-fade-in"
+          >
+            <div className="space-y-1">
+              <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-900 dark:text-white">
+                <Lock className="w-3.5 h-3.5" />
+                <span>Unlock transferred account</span>
+              </div>
+              <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                Enter the transfer passphrase shown on your other device to
+                decrypt this key locally. Nothing is sent to the server.
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <input
+                type="password"
+                value={transferPassphrase}
+                onChange={(e) => {
+                  setTransferPassphrase(e.target.value);
+                  setTransferError(null);
+                }}
+                placeholder="Enter transfer passphrase"
+                required
+                autoFocus
+                className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-white dark:bg-[#0b0b0b] border border-neutral-200 dark:border-neutral-800 font-mono-code text-xs text-neutral-900 dark:text-neutral-100 placeholder:font-sans placeholder:text-neutral-400 focus:outline-none focus:border-black dark:focus:border-white"
+              />
+              <button
+                type="submit"
+                disabled={decryptingTransfer}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-black text-white dark:bg-white dark:text-[#0a0a0a] text-xs font-medium cursor-pointer disabled:opacity-60 shrink-0"
+              >
+                {decryptingTransfer ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5" />
+                )}
+                <span>Decrypt</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingEncryptedPayload(null);
+                  setTransferPassphrase("");
+                  setTransferError(null);
+                }}
+                className="px-3 py-2 rounded-xl border border-neutral-200 dark:border-neutral-800 text-xs text-neutral-500 hover:text-black dark:hover:text-white cursor-pointer shrink-0"
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        )}
+
         {pendingTransferKeypair && (
           <div className="rounded-2xl border border-amber-300/80 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 p-4 space-y-3 animate-fade-in">
             <div className="space-y-1">
@@ -540,8 +610,8 @@ export function App() {
                     },
                     {
                       step: "02",
-                      title: "Back it up",
-                      body: "Scan a code with your Authenticator app so you can prove it's you from any phone or browser.",
+                      title: "Keep it local",
+                      body: "Your private key stays on your device and never touches the server. Move it to another device with a locally encrypted QR code.",
                     },
                     {
                       step: "03",
@@ -580,8 +650,10 @@ export function App() {
                       <span className="font-mono-code">noauth:pq1:…</span>
                     </li>
                     <li>
-                      Authenticator backup: a TOTP code unlocks an
-                      AES-256-GCM encrypted backup of your key.
+                      Local-only keys: private keys stay in your browser and
+                      never touch the server. Cross-device transfer creates an
+                      AES-256-GCM (PBKDF2-SHA-256) encrypted QR locally inside
+                      the URL fragment.
                     </li>
                     <li>
                       Developers: free API key by email.{" "}
@@ -674,8 +746,8 @@ export function App() {
                 Set up your identity
               </h2>
               <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                Link your social profiles, or back up your personal key with
-                your Authenticator app so you can prove it&apos;s you anywhere.
+                Link your social profiles, or transfer your local key to another
+                device with an encrypted QR code.
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -795,9 +867,7 @@ function AuthSection({
     platform?: string;
     handle?: string;
   } | null>(null);
-  const [setupMode, setSetupMode] = useState<"verify" | "authenticator">(
-    "verify",
-  );
+  const [setupMode, setSetupMode] = useState<"verify" | "import">("verify");
   const [showAddMore, setShowAddMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Bare /auth visits first pick a side (prove mine vs check someone).
@@ -1058,15 +1128,15 @@ function AuthSection({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setSetupMode("authenticator")}
+                      onClick={() => setSetupMode("import")}
                       className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-medium transition-all cursor-pointer ${
-                        setupMode === "authenticator"
+                        setupMode === "import"
                           ? "bg-white dark:bg-[#1a1a1a] text-black dark:text-white shadow-xs"
                           : "text-neutral-500 hover:text-black dark:hover:text-white"
                       }`}
                     >
-                      <Smartphone className="w-3 h-3" />
-                      <span>Authenticator</span>
+                      <KeyRound className="w-3 h-3" />
+                      <span>Import key</span>
                     </button>
                   </div>
 
@@ -1081,17 +1151,20 @@ function AuthSection({
                   )}
                 </div>
 
-                {setupMode === "authenticator" ? (
-                  <AuthenticatorUnlockForm
-                    onUnlocked={({
-                      keypair: unlockedKp,
-                      unified: unlockedUnified,
-                    }) => {
-                      onKeypairChange(unlockedKp);
-                      onUnifiedChange(unlockedUnified);
-                      setShowAddMore(false);
-                    }}
-                  />
+                {setupMode === "import" ? (
+                  <div className="space-y-2.5">
+                    <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                      Already set up NoAuth on another device? Scan its
+                      encrypted transfer QR, or paste your encrypted transfer
+                      link or secret backup below.
+                    </p>
+                    <KeyImportForm
+                      onImported={(imported) => {
+                        onKeypairChange(imported);
+                        setShowAddMore(false);
+                      }}
+                    />
+                  </div>
                 ) : (
                   <VerifyFlow
                     keypair={keypair}

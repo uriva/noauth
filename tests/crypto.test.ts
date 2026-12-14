@@ -14,18 +14,14 @@ import {
   verifyHybridSignature,
 } from "../worker/lib/crypto";
 import {
-  base32Decode,
-  base32Encode,
-  computeTotpForStep,
-  decryptVaultSecret,
-  encryptVaultSecret,
-  verifyTotpCode,
-} from "../worker/lib/totp";
-import {
-  buildTransferUrl,
-  extractImportSecretFromHash,
+  buildEncryptedTransferUrl,
+  decryptSecretBackup,
+  encryptSecretBackup,
+  extractImportPayloadFromHash,
   formatSecretBackup,
   generatePQKeypair,
+  generateTransferPassphrase,
+  isEncryptedSecretBackup,
   parseSecretBackup,
 } from "../src/lib/clientCrypto";
 
@@ -80,7 +76,7 @@ const makeLegacyEd25519Keypair = async () => {
   return { publicKey, sign };
 };
 
-describe("Post-Quantum Hybrid (ML-DSA-65 + Ed25519) & TOTP crypto", () => {
+describe("Post-Quantum Hybrid (ML-DSA-65 + Ed25519) & Local Encrypted Transfer crypto", () => {
   it("extracts pq1 and legacy bio tags and strips them cleanly", async () => {
     const pq = await makeHybridKeypair();
     const bioTag = formatBioTag(pq.keyId, "ml-dsa-65+ed25519");
@@ -159,63 +155,57 @@ describe("Post-Quantum Hybrid (ML-DSA-65 + Ed25519) & TOTP crypto", () => {
     ).toBe(true);
   });
 
-  it("verifies RFC 6238 TOTP codes with replay protection and AES-256-GCM vault roundtrip", async () => {
-    const rawSecret = new Uint8Array(new ArrayBuffer(20));
-    crypto.getRandomValues(rawSecret);
-    const secretBase32 = base32Encode(rawSecret);
-    expect(base32Decode(secretBase32)?.byteLength).toBe(20);
-
-    const nowMs = 1_765_000_000_000;
-    const step = Math.floor(nowMs / 1000 / 30);
-    const code = await computeTotpForStep(rawSecret, step);
-    expect(code).toMatch(/^\d{6}$/);
-
-    const ok = await verifyTotpCode({ secretBase32, code, nowMs });
-    expect(ok).toEqual({ valid: true, step });
-
-    // Replay of same step is rejected
-    const replay = await verifyTotpCode({
-      secretBase32,
-      code,
-      nowMs,
-      lastUsedStep: step,
-    });
-    expect(replay).toEqual({ valid: false });
-
-    // AES-256-GCM encrypt/decrypt roundtrip
-    const encrypted = await encryptVaultSecret(
-      "noauth_pq_sk:secret",
-      "master-vault-key-256bit",
-      "backup:abc",
-    );
-    expect(encrypted.startsWith("v1:")).toBe(true);
-    expect(
-      await decryptVaultSecret(encrypted, "master-vault-key-256bit", "backup:abc"),
-    ).toBe("noauth_pq_sk:secret");
-    expect(
-      await decryptVaultSecret(encrypted, "wrong-key", "backup:abc"),
-    ).toBeNull();
-  });
-
-  it("roundtrips QR device transfer URLs through URL fragment without losing key identity", async () => {
+  it("encrypts and decrypts local QR device transfer URLs with PBKDF2-SHA-256 + AES-256-GCM", async () => {
     const kp = await generatePQKeypair();
-    const url = buildTransferUrl("https://noauth.uriv.me/", kp);
+    const passphrase = generateTransferPassphrase();
+    expect(passphrase).toMatch(/^[2-9a-km-z]{4}-[2-9a-km-z]{4}-[2-9a-km-z]{4}$/);
+
+    const url = await buildEncryptedTransferUrl(
+      "https://noauth.uriv.me/",
+      kp,
+      passphrase,
+    );
     const parsedUrl = new URL(url);
     expect(parsedUrl.origin).toBe("https://noauth.uriv.me");
     expect(parsedUrl.pathname).toBe("/");
     expect(parsedUrl.search).toBe("");
     expect(parsedUrl.hash.startsWith("#import=")).toBe(true);
+    // Plaintext secret key never appears in the URL
+    expect(url).not.toContain(kp.ed25519PrivateSeed);
+    expect(url).not.toContain(kp.mlDsa65Seed);
+    expect(url).not.toContain("noauth_pq_sk:");
 
-    const extracted = extractImportSecretFromHash(parsedUrl.hash);
-    expect(extracted).toBe(formatSecretBackup(kp));
+    const extracted = extractImportPayloadFromHash(parsedUrl.hash);
+    expect(extracted).not.toBeNull();
+    expect(isEncryptedSecretBackup(extracted!)).toBe(true);
 
-    const restored = await parseSecretBackup(extracted!);
+    // Wrong passphrase fails
+    await expect(
+      decryptSecretBackup(extracted!, "wrong-passphrase"),
+    ).rejects.toThrow();
+
+    // Tampered ciphertext fails
+    const tampered =
+      extracted!.slice(0, -2) + (extracted!.endsWith("A") ? "B" : "A");
+    await expect(
+      decryptSecretBackup(tampered, passphrase),
+    ).rejects.toThrow();
+
+    // Correct passphrase decrypts cleanly and preserves full PQ identity
+    const restored = await decryptSecretBackup(extracted!, passphrase);
     expect(restored.publicKey).toBe(kp.publicKey);
     expect(restored.fullPublicKey).toBe(kp.fullPublicKey);
     expect(restored.ed25519PrivateSeed).toBe(kp.ed25519PrivateSeed);
     expect(restored.mlDsa65Seed).toBe(kp.mlDsa65Seed);
 
-    expect(extractImportSecretFromHash("#developers")).toBeNull();
-    expect(extractImportSecretFromHash("")).toBeNull();
+    // Reject short passphrases
+    await expect(encryptSecretBackup(kp, "short")).rejects.toThrow();
+
+    // Raw manual backup still parses cleanly
+    const rawRestored = await parseSecretBackup(formatSecretBackup(kp));
+    expect(rawRestored.publicKey).toBe(kp.publicKey);
+
+    expect(extractImportPayloadFromHash("#developers")).toBeNull();
+    expect(extractImportPayloadFromHash("")).toBeNull();
   });
 });

@@ -12,12 +12,6 @@ import {
 } from "./crypto";
 import { fetchPublicProfileMeta, fetchSocialPost } from "./socialFetcher";
 import {
-  base32Decode,
-  decryptVaultSecret,
-  encryptVaultSecret,
-  verifyTotpCode,
-} from "./totp";
-import {
   buildProfileUrl,
   formatHandleDisplay,
   isLikelyPostUrl,
@@ -26,7 +20,6 @@ import {
 } from "./validators";
 import type {
   ApiKeyRow,
-  AuthenticatorVaultRow,
   ChatVerificationRow,
   IdentityRow,
   KeyAlgorithm,
@@ -40,8 +33,6 @@ import type {
 
 const BIO_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const SIGNED_ACTION_MAX_SKEW_MS = 5 * 60 * 1000; // 5 minutes
-const TOTP_MAX_FAILED_ATTEMPTS = 5;
-const TOTP_LOCKOUT_MS = 15 * 60 * 1000; // 15 minutes
 const CHAT_REQUEST_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const CHAT_PROOF_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
@@ -143,34 +134,17 @@ export const loadRowsByPublicKey = async (
   return res.results ?? [];
 };
 
-export const loadVaultByPublicKey = async (
-  db: D1Database,
-  publicKey: string,
-): Promise<AuthenticatorVaultRow | null> =>
-  db
-    .prepare(`SELECT * FROM authenticator_vaults WHERE public_key = ?`)
-    .bind(publicKey)
-    .first<AuthenticatorVaultRow>();
-
 export const buildUnifiedKeyResponse = (
   publicKey: string,
   rows: IdentityRow[],
   _origin?: string,
-  vault?: AuthenticatorVaultRow | null,
 ): UnifiedKeyIdentityResponse => {
   const profiles = rows.map(rowToPublicLinkedProfile);
   const primaryPlatform = rows[0]?.platform ?? null;
 
-  const fullPublicKey =
-    rows.find((r) => r.full_public_key)?.full_public_key ??
-    vault?.full_public_key ??
-    null;
+  const fullPublicKey = rows.find((r) => r.full_public_key)?.full_public_key ?? null;
   const algorithm: KeyAlgorithm =
-    rows.length > 0
-      ? normalizeAlgorithm(rows[0].algorithm)
-      : vault
-        ? normalizeAlgorithm(vault.algorithm)
-        : "ml-dsa-65+ed25519";
+    rows.length > 0 ? normalizeAlgorithm(rows[0].algorithm) : "ml-dsa-65+ed25519";
 
   return {
     ok: true,
@@ -181,7 +155,6 @@ export const buildUnifiedKeyResponse = (
     algorithm,
     postQuantum: algorithm === "ml-dsa-65+ed25519",
     bioTag: formatBioTag(publicKey, algorithm),
-    hasAuthenticator: Boolean(vault),
     primaryPlatform,
     profiles,
   };
@@ -324,12 +297,10 @@ export const verifyAndIndexProfile = async (
     algorithm = "ml-dsa-65+ed25519";
     validatedFullPublicKey = parsedHybrid.encoded;
   } else {
-    // Check if an existing row or vault already holds the PQ hybrid public key
+    // Check if an existing row already holds the PQ hybrid public key
     const existingRows = await loadRowsByPublicKey(db, normalizedKey);
     const existingFull =
-      existingRows.find((r) => r.full_public_key)?.full_public_key ??
-      (await loadVaultByPublicKey(db, normalizedKey))?.full_public_key ??
-      null;
+      existingRows.find((r) => r.full_public_key)?.full_public_key ?? null;
     if (existingFull) {
       algorithm = "ml-dsa-65+ed25519";
       validatedFullPublicKey = existingFull;
@@ -407,13 +378,11 @@ export const verifyAndIndexProfile = async (
     });
 
     const allRows = await loadRowsByPublicKey(db, normalizedKey);
-    const vault = await loadVaultByPublicKey(db, normalizedKey);
     const linkedProfiles = allRows.map(rowToPublicLinkedProfile);
     const unified = buildUnifiedKeyResponse(
       normalizedKey,
       allRows,
       params.origin,
-      vault,
     );
 
     return {
@@ -505,13 +474,11 @@ export const verifyAndIndexProfile = async (
   });
 
   const allRows = await loadRowsByPublicKey(db, normalizedKey);
-  const vault = await loadVaultByPublicKey(db, normalizedKey);
   const linkedProfiles = allRows.map(rowToPublicLinkedProfile);
   const unified = buildUnifiedKeyResponse(
     normalizedKey,
     allRows,
     params.origin,
-    vault,
   );
 
   return {
@@ -665,9 +632,7 @@ export const resolveIdentity = async (
     // Preserve full_public_key if already indexed for this keyId
     const priorRows = await loadRowsByPublicKey(db, liveMatch.publicKey);
     const knownFullKey =
-      priorRows.find((r) => r.full_public_key)?.full_public_key ??
-      (await loadVaultByPublicKey(db, liveMatch.publicKey))?.full_public_key ??
-      null;
+      priorRows.find((r) => r.full_public_key)?.full_public_key ?? null;
 
     const saved = await upsertIdentityRow(db, {
       platform: params.platform,
@@ -792,11 +757,9 @@ export const verifyChallengeSignature = async (
   }
 
   const rows = await loadRowsByPublicKey(db, targetKey);
-  const vault = await loadVaultByPublicKey(db, targetKey);
   const storedFullKey =
     resolvedIdentity?.fullPublicKey ??
     rows.find((r) => r.full_public_key)?.full_public_key ??
-    vault?.full_public_key ??
     null;
 
   const isHybridSig = params.signature.trim().startsWith("pq1:");
@@ -819,7 +782,7 @@ export const verifyChallengeSignature = async (
     return { ok: true, verified: false, reason: "invalid_signature" };
   }
 
-  const unified = buildUnifiedKeyResponse(targetKey, rows, params.origin, vault);
+  const unified = buildUnifiedKeyResponse(targetKey, rows, params.origin);
 
   return {
     ok: true,
@@ -829,272 +792,6 @@ export const verifyChallengeSignature = async (
     postQuantum: algorithm === "ml-dsa-65+ed25519",
     bioTag: formatBioTag(targetKey, algorithm),
     identity: resolvedIdentity,
-    unified,
-  };
-};
-
-// =============================================================================
-// Authenticator App (TOTP QR) Enrollment & Cross-Device PQ Key Unlock
-// =============================================================================
-
-export const enrollAuthenticatorVault = async (
-  db: D1Database,
-  params: {
-    publicKey: string;
-    fullPublicKey: string;
-    secretBackup: string;
-    totpSecretBase32: string;
-    code: string;
-    timestamp: number;
-    signature: string;
-    vaultEncryptionKey: string;
-  },
-): Promise<{ ok: true; paired: true } | { ok: false; error: string }> => {
-  const normalizedKey = normalizePublicKeyInput(params.publicKey);
-  if (!normalizedKey) {
-    return { ok: false, error: "Invalid public key." };
-  }
-
-  const parsedHybrid = await verifyFullPublicKeyMatchesKeyId(
-    normalizedKey,
-    params.fullPublicKey,
-  );
-  if (!parsedHybrid) {
-    return {
-      ok: false,
-      error: "Full post-quantum public key does not match key fingerprint.",
-    };
-  }
-
-  const now = Date.now();
-  if (
-    !Number.isFinite(params.timestamp) ||
-    Math.abs(now - params.timestamp) > SIGNED_ACTION_MAX_SKEW_MS
-  ) {
-    return { ok: false, error: "Enrollment timestamp expired." };
-  }
-
-  const message = `noauth:totp:enroll:${normalizedKey}:${params.timestamp}`;
-  const sigOk = await verifyNoAuthSignature({
-    publicKey: normalizedKey,
-    algorithm: "ml-dsa-65+ed25519",
-    fullPublicKey: parsedHybrid.encoded,
-    message,
-    signature: params.signature,
-  });
-  if (!sigOk) {
-    return {
-      ok: false,
-      error: "Invalid post-quantum signature for Authenticator pairing.",
-    };
-  }
-
-  if (!base32Decode(params.totpSecretBase32)) {
-    return { ok: false, error: "Invalid Authenticator Base32 secret." };
-  }
-
-  const totpCheck = await verifyTotpCode({
-    secretBase32: params.totpSecretBase32,
-    code: params.code,
-    nowMs: now,
-  });
-  if (!totpCheck.valid) {
-    return {
-      ok: false,
-      error:
-        "That 6-digit code didn't match. Make sure you scanned the QR code above and enter the current 6 digits.",
-    };
-  }
-
-  if (
-    !params.secretBackup.trim().startsWith("noauth_pq_sk:") ||
-    params.secretBackup.length > 512
-  ) {
-    return { ok: false, error: "Invalid post-quantum secret backup payload." };
-  }
-
-  const totpSecretEnc = await encryptVaultSecret(
-    params.totpSecretBase32.trim().toUpperCase(),
-    params.vaultEncryptionKey,
-    `totp:${normalizedKey}`,
-  );
-  const secretBackupEnc = await encryptVaultSecret(
-    params.secretBackup.trim(),
-    params.vaultEncryptionKey,
-    `backup:${normalizedKey}`,
-  );
-
-  await db
-    .prepare(
-      `INSERT INTO authenticator_vaults (
-         public_key, algorithm, full_public_key, totp_secret_enc, secret_backup_enc,
-         last_used_step, failed_attempts, locked_until, created_at, updated_at
-       ) VALUES (?, 'ml-dsa-65+ed25519', ?, ?, ?, ?, 0, NULL, ?, ?)
-       ON CONFLICT(public_key) DO UPDATE SET
-         algorithm = 'ml-dsa-65+ed25519',
-         full_public_key = excluded.full_public_key,
-         totp_secret_enc = excluded.totp_secret_enc,
-         secret_backup_enc = excluded.secret_backup_enc,
-         last_used_step = excluded.last_used_step,
-         failed_attempts = 0,
-         locked_until = NULL,
-         updated_at = excluded.updated_at`,
-    )
-    .bind(
-      normalizedKey,
-      parsedHybrid.encoded,
-      totpSecretEnc,
-      secretBackupEnc,
-      totpCheck.step,
-      now,
-      now,
-    )
-    .run();
-
-  return { ok: true, paired: true };
-};
-
-export const unlockWithAuthenticatorVault = async (
-  db: D1Database,
-  params: {
-    platform?: Platform;
-    handle?: string;
-    publicKey?: string;
-    code: string;
-    origin: string;
-    vaultEncryptionKey: string;
-  },
-): Promise<
-  | {
-      ok: true;
-      publicKey: string;
-      secretBackup: string;
-      unified: UnifiedKeyIdentityResponse;
-    }
-  | { ok: false; error: string; status: 400 | 401 | 404 | 429 }
-> => {
-  let targetKey = params.publicKey
-    ? normalizePublicKeyInput(params.publicKey)
-    : null;
-
-  if (!targetKey && params.platform && params.handle) {
-    const handleCheck = validateHandle(params.platform, params.handle);
-    if (!handleCheck.valid) {
-      return { ok: false, error: handleCheck.error, status: 400 };
-    }
-    const row = await db
-      .prepare(`SELECT public_key FROM identities WHERE platform = ? AND handle = ?`)
-      .bind(params.platform, handleCheck.value)
-      .first<{ public_key: string }>();
-    if (!row) {
-      return {
-        ok: false,
-        error: `No verified NoAuth identity found for ${handleCheck.display}.`,
-        status: 404,
-      };
-    }
-    targetKey = row.public_key;
-  }
-
-  if (!targetKey) {
-    return {
-      ok: false,
-      error: "Provide your social platform + handle (or your NoAuth key ID).",
-      status: 400,
-    };
-  }
-
-  const vault = await loadVaultByPublicKey(db, targetKey);
-  if (!vault) {
-    return {
-      ok: false,
-      error:
-        "No Authenticator app is paired with this NoAuth identity yet. Pair one from your original device first.",
-      status: 404,
-    };
-  }
-
-  const now = Date.now();
-  if (vault.locked_until && now < vault.locked_until) {
-    const minsLeft = Math.max(1, Math.ceil((vault.locked_until - now) / 60000));
-    return {
-      ok: false,
-      error: `Too many failed Authenticator attempts. Try again in ${minsLeft} minute${minsLeft === 1 ? "" : "s"}.`,
-      status: 429,
-    };
-  }
-
-  const totpSecret = await decryptVaultSecret(
-    vault.totp_secret_enc,
-    params.vaultEncryptionKey,
-    `totp:${targetKey}`,
-  );
-  if (!totpSecret) {
-    return {
-      ok: false,
-      error: "Could not decrypt Authenticator vault.",
-      status: 401,
-    };
-  }
-
-  const totpCheck = await verifyTotpCode({
-    secretBase32: totpSecret,
-    code: params.code,
-    nowMs: now,
-    lastUsedStep: vault.last_used_step,
-  });
-
-  if (!totpCheck.valid) {
-    const nextFailed = vault.failed_attempts + 1;
-    const lockedUntil =
-      nextFailed >= TOTP_MAX_FAILED_ATTEMPTS ? now + TOTP_LOCKOUT_MS : null;
-    await db
-      .prepare(
-        `UPDATE authenticator_vaults
-         SET failed_attempts = ?, locked_until = ?, updated_at = ?
-         WHERE public_key = ?`,
-      )
-      .bind(nextFailed, lockedUntil, now, targetKey)
-      .run();
-
-    return {
-      ok: false,
-      error: lockedUntil
-        ? "Too many invalid codes — Authenticator unlock is paused for 15 minutes."
-        : "Invalid or already-used 6-digit Authenticator code. Wait for the next code and try again.",
-      status: lockedUntil ? 429 : 401,
-    };
-  }
-
-  const secretBackup = await decryptVaultSecret(
-    vault.secret_backup_enc,
-    params.vaultEncryptionKey,
-    `backup:${targetKey}`,
-  );
-  if (!secretBackup) {
-    return {
-      ok: false,
-      error: "Could not unlock post-quantum key backup.",
-      status: 401,
-    };
-  }
-
-  await db
-    .prepare(
-      `UPDATE authenticator_vaults
-       SET last_used_step = ?, failed_attempts = 0, locked_until = NULL, updated_at = ?
-       WHERE public_key = ?`,
-    )
-    .bind(totpCheck.step, now, targetKey)
-    .run();
-
-  const rows = await loadRowsByPublicKey(db, targetKey);
-  const unified = buildUnifiedKeyResponse(targetKey, rows, params.origin, vault);
-
-  return {
-    ok: true,
-    publicKey: targetKey,
-    secretBackup,
     unified,
   };
 };
@@ -1253,35 +950,25 @@ const lookupExpectedProfileHints = async (
   platform: Platform | null,
   handle: string | null,
   expectedPublicKey?: string | null,
-): Promise<{ alreadyOnNoAuth: boolean; hasAuthenticator: boolean }> => {
+): Promise<{ alreadyOnNoAuth: boolean }> => {
   if (platform && handle) {
     const existing = await db
       .prepare(`SELECT * FROM identities WHERE platform = ? AND handle = ?`)
       .bind(platform, handle)
       .first<IdentityRow>();
-    if (!existing) {
-      return { alreadyOnNoAuth: false, hasAuthenticator: false };
-    }
-    const vault = await loadVaultByPublicKey(db, existing.public_key);
-    return { alreadyOnNoAuth: true, hasAuthenticator: Boolean(vault) };
+    return { alreadyOnNoAuth: Boolean(existing) };
   }
   if (expectedPublicKey) {
-    const [vault, rows] = await Promise.all([
-      loadVaultByPublicKey(db, expectedPublicKey),
-      loadRowsByPublicKey(db, expectedPublicKey),
-    ]);
-    return {
-      alreadyOnNoAuth: Boolean(vault) || rows.length > 0,
-      hasAuthenticator: Boolean(vault),
-    };
+    const rows = await loadRowsByPublicKey(db, expectedPublicKey);
+    return { alreadyOnNoAuth: rows.length > 0 };
   }
-  return { alreadyOnNoAuth: false, hasAuthenticator: false };
+  return { alreadyOnNoAuth: false };
 };
 
 const chatRowToPublic = (
   row: ChatVerificationRow,
   origin: string,
-  hints: { alreadyOnNoAuth: boolean; hasAuthenticator: boolean },
+  hints: { alreadyOnNoAuth: boolean },
   now: number,
 ): PublicChatVerification => {
   const isExpiredRequest =
@@ -1325,7 +1012,6 @@ const chatRowToPublic = (
     context: row.context,
     challenge: row.challenge,
     profileAlreadyOnNoAuth: hints.alreadyOnNoAuth,
-    profileHasAuthenticator: hints.hasAuthenticator,
     verifiedPublicKey: row.verified_public_key,
     verifiedAlgorithm,
     postQuantum: verifiedAlgorithm === "ml-dsa-65+ed25519",
@@ -1609,11 +1295,8 @@ export const proveChatVerificationRequest = async (
   }
 
   const keyRows = await loadRowsByPublicKey(db, normalizedKey);
-  const vault = await loadVaultByPublicKey(db, normalizedKey);
   const storedFullKey =
-    keyRows.find((r) => r.full_public_key)?.full_public_key ??
-    vault?.full_public_key ??
-    null;
+    keyRows.find((r) => r.full_public_key)?.full_public_key ?? null;
 
   const isHybridSig = params.signature.trim().startsWith("pq1:");
   const algorithm: KeyAlgorithm =
@@ -1645,7 +1328,7 @@ export const proveChatVerificationRequest = async (
       return {
         ok: false,
         error:
-          "This device's key doesn't match the person being verified. Unlock your key with your Authenticator app or import your backup on this device.",
+          "This device's key doesn't match the person being verified. Open this check on the device holding that key, or transfer it via encrypted QR.",
         status: 400,
       };
     }
@@ -1676,7 +1359,7 @@ export const proveChatVerificationRequest = async (
     if (resolved.publicKey !== normalizedKey) {
       return {
         ok: false,
-        error: `This device's key doesn't match ${expectedDisplay}. Unlock ${expectedDisplay} with your Authenticator app or verify ${expectedDisplay} on this device first.`,
+        error: `This device's key doesn't match ${expectedDisplay}. Transfer your key to this device via encrypted QR or verify ${expectedDisplay} on this device first.`,
         status: 400,
       };
     }
@@ -1758,7 +1441,7 @@ export const proveChatVerificationRequest = async (
     check: chatRowToPublic(
       updated,
       params.origin,
-      { alreadyOnNoAuth: true, hasAuthenticator: Boolean(vault) },
+      { alreadyOnNoAuth: true },
       now,
     ),
   };
@@ -1824,12 +1507,8 @@ export const createChatProofLink = async (
     };
   }
 
-  const vault = await loadVaultByPublicKey(db, normalizedKey);
   const effectiveFullKey =
-    params.fullPublicKey?.trim() ||
-    resolved.fullPublicKey ||
-    vault?.full_public_key ||
-    null;
+    params.fullPublicKey?.trim() || resolved.fullPublicKey || null;
 
   const sigOk = await verifyNoAuthSignature({
     publicKey: normalizedKey,
@@ -1903,7 +1582,7 @@ export const createChatProofLink = async (
     check: chatRowToPublic(
       row,
       params.origin,
-      { alreadyOnNoAuth: true, hasAuthenticator: Boolean(vault) },
+      { alreadyOnNoAuth: true },
       now,
     ),
   };

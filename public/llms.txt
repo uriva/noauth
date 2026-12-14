@@ -12,7 +12,7 @@ NoAuth turns an existing Instagram, X/Twitter, Facebook, or LinkedIn bio (or a p
 
 - Generates a hybrid NIST FIPS 204 ML-DSA-65 + Ed25519 keypair locally in the browser. Both signatures must verify.
 - The public key is bound to a social profile with a compact 54-character bio tag: `noauth:pq1:<43-char-sha256>`.
-- An Authenticator app QR pairing (RFC 6238 TOTP) unlocks an encrypted backup of the key on any device (AES-256-GCM + HKDF-SHA-256).
+- Private keys stay strictly local on the user's device and are never stored on or decrypted by the server. Moving a key to another device uses a locally generated AES-256-GCM (PBKDF2-SHA-256) encrypted QR code inside the URL fragment (`#import=noauth_pq_enc1:...`), decrypted locally with a one-time transfer passphrase.
 - Drop-in sign-in: redirect or open a popup to `https://noauth.uriv.me/auth` with a challenge, then verify the returned signature and social identity in one API call.
 - Auth only: NoAuth returns only authentication status (`authenticated`, `publicKey`, `algorithm`, `postQuantum`, verified `(platform, handle)` bindings). It never stores or exposes scraped bios, names, photos, or posts.
 
@@ -44,4 +44,4 @@ Content-Type: application/json
 
 ## Self-hosting
 
-Cloudflare Workers + D1. See https://github.com/uriva/noauth for setup (`bun install`, migrations, `VAULT_ENCRYPTION_KEY` secret, deploy).
+Cloudflare Workers + D1. See https://github.com/uriva/noauth for setup (`bun install`, migrations, deploy).

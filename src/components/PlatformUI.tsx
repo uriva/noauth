@@ -1,4 +1,4 @@
-import { ArrowUpRight, BadgeCheck, KeyRound, ShieldCheck, Smartphone } from "lucide-react";
+import { ArrowUpRight, BadgeCheck, KeyRound, ShieldCheck } from "lucide-react";
 
 export type Platform = "instagram" | "twitter" | "facebook" | "linkedin";
 
@@ -34,7 +34,6 @@ export interface UnifiedIdentity {
   algorithm: "ml-dsa-65+ed25519" | "ed25519";
   postQuantum: boolean;
   bioTag: string;
-  hasAuthenticator: boolean;
   primaryPlatform: Platform | null;
   profiles: PublicLinkedProfile[];
 }
@@ -142,12 +141,6 @@ export function VerifiedIdentityCard({
           <span>Authenticated identity</span>
         </span>
         <div className="flex items-center gap-1.5">
-          {identity.hasAuthenticator && (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[10px] font-medium">
-              <Smartphone className="w-3 h-3" />
-              <span>Authenticator</span>
-            </span>
-          )}
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-neutral-200/70 dark:bg-neutral-800 font-mono-code text-[10px] text-neutral-700 dark:text-neutral-300">
             <ShieldCheck className="w-3 h-3" />
             <span>{identity.postQuantum ? "ML-DSA-65 + Ed25519" : "Ed25519"}</span>

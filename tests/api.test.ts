@@ -7,11 +7,9 @@ import {
   formatBioTag,
 } from "../worker/lib/crypto";
 import { buildProxyUrl } from "../worker/lib/proxyFetch";
-import { base32Encode, computeTotpForStep } from "../worker/lib/totp";
 import { validateFacebook, validateLinkedIn } from "../worker/lib/validators";
 import type {
   ApiKeyRow,
-  AuthenticatorVaultRow,
   ChatVerificationRow,
   Env,
   IdentityRow,
@@ -20,7 +18,6 @@ import type {
 function createMockD1(): D1Database {
   const identities = new Map<string, IdentityRow>();
   const apiKeys = new Map<string, ApiKeyRow>();
-  const vaults = new Map<string, AuthenticatorVaultRow>();
   const chatChecks = new Map<string, ChatVerificationRow>();
 
   const makeStatement = (sql: string, args: unknown[] = []) => ({
@@ -45,14 +42,6 @@ function createMockD1(): D1Database {
         const [platform, handle] = args as [string, string];
         const row = identities.get(`${platform}:${handle}`);
         return (row ? { public_key: row.public_key } : null) as T;
-      }
-      if (
-        normalized.startsWith(
-          "SELECT * FROM authenticator_vaults WHERE public_key = ?",
-        )
-      ) {
-        const [pk] = args as [string];
-        return (vaults.get(pk) ?? null) as T;
       }
       if (
         normalized.startsWith(
@@ -191,64 +180,6 @@ function createMockD1(): D1Database {
           last_checked_at: lastCheckedAt,
         });
         return { success: true, meta: { changes: 1 } };
-      }
-      if (normalized.startsWith("INSERT INTO authenticator_vaults")) {
-        const [
-          publicKey,
-          fullPublicKey,
-          totpSecretEnc,
-          secretBackupEnc,
-          lastUsedStep,
-          createdAt,
-          updatedAt,
-        ] = args as [string, string, string, string, number, number, number];
-        vaults.set(publicKey, {
-          public_key: publicKey,
-          algorithm: "ml-dsa-65+ed25519",
-          full_public_key: fullPublicKey,
-          totp_secret_enc: totpSecretEnc,
-          secret_backup_enc: secretBackupEnc,
-          last_used_step: lastUsedStep,
-          failed_attempts: 0,
-          locked_until: null,
-          created_at: createdAt,
-          updated_at: updatedAt,
-        });
-        return { success: true, meta: { changes: 1 } };
-      }
-      if (
-        normalized.startsWith(
-          "UPDATE authenticator_vaults SET failed_attempts = ?",
-        )
-      ) {
-        const [failed, lockedUntil, updatedAt, pk] = args as [
-          number,
-          number | null,
-          number,
-          string,
-        ];
-        const v = vaults.get(pk);
-        if (v) {
-          v.failed_attempts = failed;
-          v.locked_until = lockedUntil;
-          v.updated_at = updatedAt;
-        }
-        return { success: true, meta: { changes: v ? 1 : 0 } };
-      }
-      if (
-        normalized.startsWith(
-          "UPDATE authenticator_vaults SET last_used_step = ?",
-        )
-      ) {
-        const [step, updatedAt, pk] = args as [number, number, string];
-        const v = vaults.get(pk);
-        if (v) {
-          v.last_used_step = step;
-          v.failed_attempts = 0;
-          v.locked_until = null;
-          v.updated_at = updatedAt;
-        }
-        return { success: true, meta: { changes: v ? 1 : 0 } };
       }
       if (
         normalized.startsWith(
@@ -444,13 +375,12 @@ const makePQKeypair = async () => {
   return { keyId, fullPublicKey, secretBackup, sign };
 };
 
-describe("NoAuth Post-Quantum Worker API & Authenticator Vault", () => {
+describe("NoAuth Post-Quantum Worker API", () => {
   it("requires developer email registration to use identity, key, and verify APIs", async () => {
     const db = createMockD1();
     const env: Env = {
       DB: db,
       PUBLIC_BASE_URL: "https://noauth.uriv.me",
-      VAULT_ENCRYPTION_KEY: "test-vault-master-secret",
     };
     const app = createApp({
       fetcher: async () => new Response("", { status: 404 }),
@@ -478,12 +408,11 @@ describe("NoAuth Post-Quantum Worker API & Authenticator Vault", () => {
     expect(regData.apiKey.startsWith("na_live_")).toBe(true);
   });
 
-  it("verifies post-quantum ML-DSA-65 + Ed25519 bios, signs challenges, enrolls Authenticator app, and unlocks on a new device", async () => {
+  it("verifies post-quantum ML-DSA-65 + Ed25519 bios, signs challenges, and exposes no server-side private-key vault endpoints", async () => {
     const db = createMockD1();
     const env: Env = {
       DB: db,
       PUBLIC_BASE_URL: "https://noauth.uriv.me",
-      VAULT_ENCRYPTION_KEY: "test-vault-master-secret",
     };
     const pq = await makePQKeypair();
     const bioTag = formatBioTag(pq.keyId, "ml-dsa-65+ed25519");
@@ -606,77 +535,21 @@ describe("NoAuth Post-Quantum Worker API & Authenticator Vault", () => {
     expect(verifyData.algorithm).toBe("ml-dsa-65+ed25519");
     expect(verifyData.unified.profiles).toHaveLength(2);
 
-    // 3. Pair Authenticator App (TOTP QR) with PQ signature
-    const totpRaw = new Uint8Array(new ArrayBuffer(20));
-    crypto.getRandomValues(totpRaw);
-    const totpSecretBase32 = base32Encode(totpRaw);
-    const now = Date.now();
-    const currentStep = Math.floor(now / 1000 / 30);
-    const enrollCode = await computeTotpForStep(totpRaw, currentStep - 1);
-    const enrollSig = await pq.sign(`noauth:totp:enroll:${pq.keyId}:${now}`);
-
-    const enrollRes = await app.request(
+    // 3. Server-side private-key vault endpoints are permanently gone
+    const removedEnroll = await app.request(
       "https://noauth.uriv.me/api/web/totp/enroll",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          publicKey: pq.keyId,
-          fullPublicKey: pq.fullPublicKey,
-          secretBackup: pq.secretBackup,
-          totpSecretBase32,
-          code: enrollCode,
-          timestamp: now,
-          signature: enrollSig,
-        }),
-      },
+      { method: "POST", body: "{}" },
       env,
     );
-    expect(enrollRes.status).toBe(200);
-
-    // 4. Replay of same TOTP step fails
-    const replayUnlock = await app.request(
+    expect(removedEnroll.status).toBe(404);
+    const removedUnlock = await app.request(
       "https://noauth.uriv.me/api/web/totp/unlock",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          platform: "twitter",
-          handle: "@alice",
-          code: enrollCode,
-        }),
-      },
+      { method: "POST", body: "{}" },
       env,
     );
-    expect(replayUnlock.status).toBe(401);
+    expect(removedUnlock.status).toBe(404);
 
-    // 5. Next TOTP step unlocks the encrypted PQ key backup cleanly!
-    const nextCode = await computeTotpForStep(totpRaw, currentStep);
-    const unlockRes = await app.request(
-      "https://noauth.uriv.me/api/web/totp/unlock",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          platform: "twitter",
-          handle: "@alice",
-          code: nextCode,
-        }),
-      },
-      env,
-    );
-    expect(unlockRes.status).toBe(200);
-    const unlocked = (await unlockRes.json()) as {
-      ok: boolean;
-      secretBackup: string;
-      unified: { hasAuthenticator: boolean; postQuantum: boolean };
-    };
-    expect(unlocked.ok).toBe(true);
-    expect(unlocked.secretBackup).toBe(pq.secretBackup);
-    expect(unlocked.unified.hasAuthenticator).toBe(true);
-    expect(unlocked.unified.postQuantum).toBe(true);
-
-    // 6. Live bio revocation when tag removed
+    // 4. Live bio revocation when tag removed
     twitterBio = "Quantum engineer";
     const refreshRes = await app.request(
       "https://noauth.uriv.me/api/identity/twitter/alice?refresh=1",
@@ -696,7 +569,6 @@ describe("NoAuth Post-Quantum Worker API & Authenticator Vault", () => {
     const env: Env = {
       DB: db,
       PUBLIC_BASE_URL: "https://noauth.uriv.me",
-      VAULT_ENCRYPTION_KEY: "test-vault-master-secret",
     };
 
     const realOwner = await makePQKeypair();

@@ -21,9 +21,9 @@ export function DocsPage() {
         </h2>
         <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
           NoAuth runs on Cloudflare Workers + D1. Create a D1 database, apply
-          the migrations in the repo, set the{" "}
-          <span className="font-mono-code">VAULT_ENCRYPTION_KEY</span> secret,
-          and deploy. Full steps are in the README.
+          the migrations in the repo, and deploy. Private keys stay strictly on
+          user devices, so no server encryption secret is needed. Full steps are
+          in the README.
         </p>
         <a
           href="https://github.com/uriva/noauth"
