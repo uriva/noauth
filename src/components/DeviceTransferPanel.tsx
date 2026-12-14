@@ -43,6 +43,7 @@ export function DeviceTransferPanel({
   );
   const [transferUrl, setTransferUrl] = useState<string>("");
   const [qrDataUrl, setQrDataUrl] = useState<string>("");
+  const [syncLinkQrUrl, setSyncLinkQrUrl] = useState<string>("");
   const [encrypting, setEncrypting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
@@ -52,6 +53,31 @@ export function DeviceTransferPanel({
     typeof window !== "undefined"
       ? window.location.origin
       : "https://noauth.uriv.me";
+  const unlockPageUrl = `${origin.replace(/\/+$/, "")}/?setup=1`;
+
+  useEffect(() => {
+    if (!passkeyBacked) return;
+    let cancelled = false;
+    void QRCode.toString(unlockPageUrl, {
+      type: "svg",
+      margin: 4,
+      errorCorrectionLevel: "M",
+      color: { dark: "#000000", light: "#ffffff" },
+    })
+      .then((svg) => {
+        if (!cancelled) {
+          setSyncLinkQrUrl(
+            `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,
+          );
+        }
+      })
+      .catch(() => {
+        // ignore
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [passkeyBacked, unlockPageUrl]);
 
   const trimmedPass = passphrase.trim();
   const isPassValid = trimmedPass.length >= MIN_TRANSFER_PASSPHRASE_LENGTH;
@@ -177,20 +203,8 @@ export function DeviceTransferPanel({
     }
   };
 
-  return (
-    <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-[#141414] p-4 space-y-3.5 animate-fade-in">
-      <div className="space-y-1">
-        <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-900 dark:text-white">
-          <Smartphone className="w-3.5 h-3.5" />
-          <span>Copy key to another device</span>
-        </div>
-        <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-          {passkeyBacked
-            ? "Passkeys sync automatically on Apple and Google devices. Use this QR only to copy to a different OS or browser."
-            : "Scan the QR on your other device and type the code below."}
-        </p>
-      </div>
-
+  const renderEncryptedTransferBody = () => (
+    <div className="space-y-3.5">
       <div className="space-y-1.5">
         <div className="flex items-center justify-between gap-2 text-[11px] text-neutral-500 dark:text-neutral-400">
           <span className="inline-flex items-center gap-1 font-medium">
@@ -314,6 +328,60 @@ export function DeviceTransferPanel({
           </div>
         </div>
       )}
+    </div>
+  );
+
+  if (passkeyBacked) {
+    return (
+      <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-[#141414] p-4 space-y-3.5 animate-fade-in">
+        <div className="flex flex-col sm:flex-row items-center gap-4">
+          <div className="w-32 h-32 rounded-xl bg-white p-1.5 border border-neutral-200 shrink-0 flex items-center justify-center overflow-hidden">
+            {syncLinkQrUrl ? (
+              <img
+                src={syncLinkQrUrl}
+                alt="Open NoAuth on your other device"
+                className="w-full h-full block object-contain"
+              />
+            ) : (
+              <Loader2 className="w-4 h-4 animate-spin text-neutral-400" />
+            )}
+          </div>
+          <div className="space-y-1.5 text-center sm:text-left">
+            <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-900 dark:text-white">
+              <Fingerprint className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span>Already synced with your passkey</span>
+            </div>
+            <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+              Open <strong>noauth.uriv.me</strong> on your other phone or
+              computer (or scan this QR) and tap{" "}
+              <strong>Unlock with passkey</strong> — no code needed.
+            </p>
+          </div>
+        </div>
+
+        <details className="pt-2.5 border-t border-neutral-200/70 dark:border-neutral-800">
+          <summary className="text-xs font-medium text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white cursor-pointer">
+            Using a different OS or account without passkey sync?
+          </summary>
+          <div className="mt-3">{renderEncryptedTransferBody()}</div>
+        </details>
+      </div>
+    );
+  }
+
+  return (
+    <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-[#141414] p-4 space-y-3.5 animate-fade-in">
+      <div className="space-y-1">
+        <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-900 dark:text-white">
+          <Smartphone className="w-3.5 h-3.5" />
+          <span>Copy key to another device</span>
+        </div>
+        <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+          Scan the QR on your other device and type the one-time code below.
+        </p>
+      </div>
+
+      {renderEncryptedTransferBody()}
     </div>
   );
 }

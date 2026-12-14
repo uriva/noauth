@@ -4,6 +4,7 @@ import { Fingerprint, KeyRound, Loader2, Smartphone } from "lucide-react";
 import {
   createPasskeyIdentity,
   generatePQKeypair,
+  isPlatformPasskeyAvailable,
   isWebAuthnSupported,
   PrfUnsupportedError,
   saveStoredIdentity,
@@ -40,6 +41,17 @@ export function IdentityUnlockCard({
   const [error, setError] = useState<string | null>(null);
   const [showLocalFallback, setShowLocalFallback] = useState(false);
   const [phoneQrUrl, setPhoneQrUrl] = useState<string>("");
+  const [platformPasskey, setPlatformPasskey] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void isPlatformPasskeyAvailable().then((ok) => {
+      if (!cancelled) setPlatformPasskey(ok);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const origin =
     typeof window !== "undefined"
@@ -81,7 +93,9 @@ export function IdentityUnlockCard({
     setError(null);
     setBusy("create");
     try {
-      if (!isWebAuthnSupported()) {
+      const hasPlatform =
+        platformPasskey ?? (await isPlatformPasskeyAvailable());
+      if (!hasPlatform) {
         await createLocalKey();
         return;
       }
@@ -174,8 +188,9 @@ export function IdentityUnlockCard({
               <span>Easiest: set up on your phone</span>
             </div>
             <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-              Scan with your phone&apos;s camera. Your key saves with Face ID or
-              fingerprint, and your social apps are already right there.
+              {platformPasskey === false
+                ? "Scan with your phone's camera to save your key with Face ID or fingerprint (this browser has no built-in passkey)."
+                : "Scan with your phone's camera. Your key saves with Face ID or fingerprint, and your social apps are already right there."}
             </p>
           </div>
         </div>
@@ -195,7 +210,7 @@ export function IdentityUnlockCard({
             <span>Set up on this computer instead</span>
           </button>
 
-          {isWebAuthnSupported() && (
+          {platformPasskey !== false && isWebAuthnSupported() && (
             <button
               type="button"
               disabled={busy !== null}

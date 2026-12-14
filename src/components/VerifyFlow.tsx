@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowUpRight,
   Check,
@@ -18,7 +18,7 @@ import {
   formatSecretBackup,
   generatePQKeypair,
   isPasskeyIdentity,
-  isWebAuthnSupported,
+  isPlatformPasskeyAvailable,
   resolveSigningKeypair,
   saveStoredKeypair,
   signMessageWithIdentity,
@@ -120,7 +120,17 @@ export function VerifyFlow({
   const [unlinkError, setUnlinkError] = useState<string | null>(null);
 
   const passkeyBacked = isPasskeyIdentity(keypair);
-  const webAuthnAvailable = isWebAuthnSupported();
+  const [webAuthnAvailable, setWebAuthnAvailable] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void isPlatformPasskeyAvailable().then((ok) => {
+      if (!cancelled) setWebAuthnAvailable(ok);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const postOnly = isPostOnlyPlatform(platform);
   const meta = PLATFORM_META[platform];
   const currentTask = tasks[platform];
@@ -682,7 +692,7 @@ export function VerifyFlow({
                 }`}
               >
                 <Smartphone className="w-3.5 h-3.5" />
-                <span>Copy to another device</span>
+                <span>Use on another device</span>
               </button>
 
               <button

@@ -283,6 +283,27 @@ export const isWebAuthnSupported = (): boolean =>
   typeof navigator.credentials?.create === "function" &&
   typeof navigator.credentials?.get === "function";
 
+/**
+ * True only when the device has a built-in biometric/PIN platform passkey
+ * authenticator (iPhone/Mac Touch ID, Android, Windows Hello). Prevents desktop
+ * browsers without platform authenticators (e.g. Linux) from popping up a
+ * cross-device hybrid QR dialog that drops the WebAuthn PRF extension.
+ */
+export const isPlatformPasskeyAvailable = async (): Promise<boolean> => {
+  if (!isWebAuthnSupported()) return false;
+  try {
+    if (
+      typeof window.PublicKeyCredential
+        .isUserVerifyingPlatformAuthenticatorAvailable === "function"
+    ) {
+      return await window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+};
+
 const getPrfSalt = async (): Promise<Uint8Array<ArrayBuffer>> => {
   const digest = await crypto.subtle.digest(
     "SHA-256",
@@ -412,6 +433,7 @@ export const createPasskeyIdentity = async (): Promise<PasskeyPQIdentity> => {
           { type: "public-key", alg: -257 }, // RS256
         ],
         authenticatorSelection: {
+          authenticatorAttachment: "platform",
           residentKey: "required",
           requireResidentKey: true,
           userVerification: "required",
